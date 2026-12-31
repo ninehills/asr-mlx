@@ -36,7 +36,7 @@ def _read_pcm_wav(path: Path) -> tuple[np.ndarray, int]:
 
 def _convert_via_afconvert(path: Path, target_sr: int = 16000) -> np.ndarray:
     """Decode & resample any audio format (mp3/m4a/aac/flac/wav/mp4/caf/aiff) via macOS afconvert."""
-    fd, tmp_name = tempfile.mkstemp(prefix="cohere_asr_", suffix=".wav")
+    fd, tmp_name = tempfile.mkstemp(prefix="asr_mlx_", suffix=".wav")
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:

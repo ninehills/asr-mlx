@@ -1,7 +1,7 @@
 [project]
-name = "cohere-asr-mlx"
+name = "asr-mlx"
 version = "0.2.0"
-description = "Zero-bloat native Apple Silicon (MLX + Metal) inference engine for Cohere Transcribe 2.0 (nano & 2.0)"
+description = "Zero-bloat native Apple Silicon (MLX + Metal) speech recognition engine for Cohere Transcribe 2.0 and Qwen3-ASR"
 readme = "README.md"
 license = "MIT"
 authors = [
@@ -14,8 +14,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ninehills/cohere-asr-mlx"
-Repository = "https://github.com/ninehills/cohere-asr-mlx"
+Homepage = "https://github.com/ninehills/asr-mlx"
+Repository = "https://github.com/ninehills/asr-mlx"
 
 [project.optional-dependencies]
 eval = [
@@ -30,11 +30,11 @@ eval = [
 ]
 
 [project.scripts]
-cohere-asr = "cohere_asr_opt.cli:main"
+asr-mlx = "asr_mlx.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "cohere_asr_opt"
+module-name = "asr_mlx"

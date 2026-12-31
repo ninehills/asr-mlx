@@ -6,7 +6,7 @@ Optimized for Apple Silicon:
   1-token `mx.async_eval` pipelining — avoids MLX's monolithic 28-layer compile regression on
   quantized matmuls (3.5x-5x faster decode, 0ms bucket recompilation).
 - Batched windowed audio-tower attention (`window=104`) with fused QKV.
-- Pre-quantized safetensors cache under `~/.cache/cohere-asr/quantized/` (~0.1s warm load).
+- Pre-quantized safetensors cache under `~/.cache/asr-mlx/quantized/` (~0.2s warm load).
 - Left-padded concurrent batched GPU decoding for multi-chunk long audio.
 """
 
@@ -44,13 +44,14 @@ def _qwen_quant_cache_path(root: Path, quant_mode: str) -> Path:
         model_dir_name = f"{root.parent.parent.name}_{root.name[:12]}"
     else:
         model_dir_name = root.name
-    return (
-        Path.home()
-        / ".cache"
-        / "cohere-asr"
-        / "quantized"
-        / f"{model_dir_name}_{quant_mode}_{_QWEN_QUANT_CACHE_VERSION}.safetensors"
-    )
+    fname = f"{model_dir_name}_{quant_mode}_{_QWEN_QUANT_CACHE_VERSION}.safetensors"
+    primary = Path.home() / ".cache" / "asr-mlx" / "quantized" / fname
+    if primary.exists():
+        return primary
+    legacy = Path.home() / ".cache" / "cohere-asr" / "quantized" / fname
+    if legacy.exists():
+        return legacy
+    return primary
 
 
 def _load_safetensors_dir(root: Path) -> dict[str, mx.array]:

@@ -1,19 +1,19 @@
-# Technical Report: Native Apple Silicon Inference Optimization for Cohere Transcribe 2.0 (`nano` & `2.0`)
+# Technical Report: Native Apple Silicon Inference Optimization (`asr-mlx`)
 
-**Author**: Tao Yang · **Platform**: Apple M5 (10-Core CPU / 10-Core GPU with Metal 4 Neural Accelerators, 32 GB Unified Memory, macOS 27.2.1) · **Engine**: `cohere-asr-mlx` v0.2.0 (`mlx` + `numpy` only)
+**Author**: Tao Yang · **Platform**: Apple M5 (10-Core CPU / 10-Core GPU with Metal 4 Neural Accelerators, 32 GB Unified Memory, macOS 27.2.1) · **Engine**: `asr-mlx` v0.2.0 (`mlx` + `numpy` only)
 
 ---
 
 ## Executive Summary
 
-We design, benchmark, and systematically optimize a unified, zero-bloat Apple Silicon inference engine (`cohere-asr-mlx`) for both **`CohereLabs/cohere-transcribe-2.0-nano`** (456M) and **`CohereLabs/cohere-transcribe-2.0`** (2.1B). Starting from first-principles hardware microbenchmarking and Roofline Speed-of-Light (SOL) modeling on Apple M5, we progress through five controlled, single-hypothesis BF16 optimization iterations, mixed-precision quantization across the 2.1B encoder-decoder stack, minimal 2-dependency packaging, and adaptive-noise dynamic-programming long-audio segmentation with automatic GPU batching.
+We design, benchmark, and systematically optimize a unified, zero-bloat Apple Silicon inference engine (`asr-mlx`) supporting **`CohereLabs/cohere-transcribe-2.0-nano`** (456M), **`CohereLabs/cohere-transcribe-2.0`** (2.1B), **`Qwen/Qwen3-ASR-0.6B`** (0.78B), and **`Qwen/Qwen3-ASR-1.7B`** (2.0B). Starting from first-principles hardware microbenchmarking and Roofline Speed-of-Light (SOL) modeling on Apple M5, we progress through five controlled BF16 optimization iterations, mixed-precision quantization, minimal 2-dependency packaging, adaptive-noise dynamic-programming long-audio segmentation with automatic GPU batching, and 28-layer Qwen3-ASR decoder optimization.
 
-Key results on the frozen **240-utterance bilingual Google FLEURS benchmark** (`120 en_us` + `120 cmn_hans_cn`, 2,606.66 s total audio, greedy `verbatim` decoding):
+Key results under the unified clean idle benchmark protocol (`~105–112 GB/s` DRAM bandwidth, isolated subprocesses with inter-utterance cooling) and full **240-utterance bilingual Google FLEURS accuracy evaluation** (`120 en_us` + `120 cmn_hans_cn`, 43.4 min):
 
-1. **`cohere-transcribe-2.0-nano` (456M, lossless BF16, `B=1`)**: Improved from **93.85x RTFx** (27.78 s, Hugging Face Transformers MPS baseline) to **135.20x RTFx** (19.28 s, **+44.06% / 1.44x speedup**, **73.3% of Achievable BF16 SOL**, `0.85%` 5-run spread) with `top-1 = 1.0000`, `mean_kl = 2.54e-4`, EN WER `3.986%` (vs `3.949%`), and ZH CER `8.374%` (vs `8.396%`).
-2. **`cohere-transcribe-2.0` (2.1B, `B=1`)**: Improved from **42.66x RTFx** (61.10 s, HF MPS BF16, 4.4 GB) to **55.22x RTFx** in lossless MLX BF16 (**1.29x**), **91.16x RTFx** in default mixed-precision **`q8-q6`** (**2.14x**, 779 tok/s, **2.23 GB RAM**, `top-1 = 1.0000`, EN WER `3.310%`, ZH CER `5.950%`, 0.10 s cached startup), and **101.40x RTFx** in **`q8-q4`** (**2.38x**, **1,024 tok/s**). Compared against `nano`, `2.0` reduces EN WER by **-18%** and ZH CER by **-30%** while still approaching ~100x real-time.
-3. **Long-Audio Auto-Segmentation & Auto-Batching**: Pure-NumPy adaptive-noise DP segmentation runs in **2.76 ms per 10 minutes of audio**, achieves **100% cut placement inside inter-sentence pauses** (0 mid-sentence cuts, verified clean and under `-40 dB` continuous background noise), and automatically batches chunks on GPU (`B ≤ 8` for `2.0`, `B ≤ 12` for `nano`) with **8/8 exact token parity**, reaching **138.6x–152.3x RTFx** (`2.0`) and **360.5x–400.6x RTFx** (`nano`).
-4. **Minimal Distribution Footprint**: Stripped runtime dependencies to **`mlx` + `numpy` only** (4 packages total in an isolated virtual environment), replacing PyTorch, Transformers, Torchaudio, SciPy, Tokenizers, and FFmpeg with GPU Mel-STFT, pure-Python `SimpleTokenizer`, stdlib `wave` + macOS `/usr/bin/afconvert`, and stdlib `urllib`.
+1. **`cohere-transcribe-2.0-nano` (456M)**: Reaches **110.7x RTFx** (`598.5 tok/s`, 0.89 GB RAM, `top-1 = 1.0000`, EN WER `3.99%`, ZH CER `8.37%`) in lossless BF16 and **163.5x RTFx** (`1,009.2 tok/s`, 0.51 GB RAM) in `q8`, scaling to **346x–461x RTFx** on long-form English audio.
+2. **`cohere-transcribe-2.0` (2.1B)**: Reaches **48.4x RTFx** in lossless BF16 (`4.25 GB`, EN WER `3.27%`, ZH CER `5.86%`), **70.0x RTFx** in default **`q8-q6`** (`2.23 GB`, `top-1 = 1.0000`, EN WER `3.31%`, ZH CER `5.95%`), and **84.3x RTFx** in **`q4`** (`1.28 GB`, `830.4 tok/s`).
+3. **`Qwen3-ASR-0.6B` & `1.7B`**: Reaches **53.2x RTFx** (`158.3 tok/s`, `0.92 GB`, EN WER `4.33%`, ZH CER `6.35%`) for `0.6B q8-q5` and **23.7x RTFx** (`62.6 tok/s`, `2.14 GB`, EN WER `3.57%`, **best ZH CER `5.86%`**) for `1.7B q8-q5`, with **100.0% top-1 agreement** vs HF PyTorch MPS in BF16.
+4. **Minimal Distribution Footprint**: Stripped runtime dependencies to **`mlx` + `numpy` only** (4 packages total: `asr-mlx`, `mlx`, `mlx-metal`, `numpy`).
 
 <p align="center">
   <img src="assets/figures/pareto_frontier.png" alt="Figure 1: Speed-Accuracy Pareto Frontier & Bilingual Recognition Fidelity" width="100%" />
@@ -102,14 +102,14 @@ Each iteration isolated a single hypothesis against the frozen harness (`sre/led
 1. **Structural Redundancy Elimination (Iter 1)**: HF Transformers recomputed the encoder projection and cross-attention K/V inside every decode step. Folding `BatchNorm1d` into `depthwise_conv` weights at load time and precomputing cross-KV once per utterance eliminated redundant work immediately.
 2. **Graph Compilation & Metal Buffer Pool Hygiene (Iter 2)**: Compiling all 24 Conformer layers + projector + cross-KV as a single `shapeless=True` MLX graph removed Python dispatch overhead. Crucially, dynamic sequence lengths caused MLX's default Metal allocator cache to balloon to **7.63 GB**, thrashing unified memory pages; capping `mx.set_cache_limit(512 MB)` reduced resident cache to **0.54 GB** and stabilized allocation latency.
 3. **Lean 2D Decoder Reaching 86% of Hardware GEMV Floor (Iter 3)**: Replaced `mx.where` full-cache copies and `mx.take` gathers with in-place `mx.slice_update`, eliminated `T=1` transposes, fused bias + residual projections into 2D `mx.addmm`, compiled the 4-layer prompt prefill, and switched to a growing KV cache (`80 → 264`). Per-token latency hit **1.389 ms/tok** (86% of Apple M5's measured `1.192 ms/tok` isolated GEMV floor).
-4. **Five Custom Apple Metal Compute Kernels (Iter 4, [`metal_kernels.py`](src/cohere_asr_opt/metal_kernels.py))**:
+4. **Five Custom Apple Metal Compute Kernels (Iter 4, [`metal_kernels.py`](src/asr_mlx/metal_kernels.py))**:
    - `sub_c0c2_1x4` (fused `conv0 + SiLU + conv2 + bias`): **5.2x** faster than unfused MLX ops.
    - `sub_c5_1x4` (fused `conv3_bias + SiLU + conv5 + bias`): **5.0x** faster.
    - `sub_c6_silu_tr` (fused `conv6_bias + SiLU + NHWC→NTC transpose`).
    - `enc_glu_dw1d_t64` (shared-memory tiled `pw1_bias + GLU + depthwise_conv1d(K=9) + bias + SiLU` in FP32 accumulation — also tightened `mean_kl` from `8.32e-5` to `6.35e-5`).
    - `enc_cross_kv_norm_tr` (batched simdgroup LayerNorm + multi-head transpose across all decoder layers in one launch).
    All five kernels were parameterized for arbitrary `enc_hidden % 32 == 0` and arbitrary `dec_layers_n`, supporting both `nano` (24L×768 / 4L) and `2.0` (48L×1280 / 8L) with zero code duplication.
-5. **Zero-PyTorch GPU Mel-STFT (Iter 5, [`features.py`](src/cohere_asr_opt/features.py))**: Replaced CPU PyTorch/SciPy STFT with a fused Metal pre-kernel (`dither + preemphasis + Hann windowing`) feeding `mx.fft.rfft` and compiled Slaney 128-bin log-mel normalization directly in unified memory (`0.17 ms/utt` effective).
+5. **Zero-PyTorch GPU Mel-STFT (Iter 5, [`features.py`](src/asr_mlx/features.py))**: Replaced CPU PyTorch/SciPy STFT with a fused Metal pre-kernel (`dither + preemphasis + Hann windowing`) feeding `mx.fft.rfft` and compiled Slaney 128-bin log-mel normalization directly in unified memory (`0.17 ms/utt` effective).
 
 ### Verified Dead Ends (Documented to Save Future Effort)
 
@@ -125,25 +125,21 @@ Each iteration isolated a single hypothesis against the frozen harness (`sre/led
 
 ## 4. Scaling & Mixed-Precision Quantization of `cohere-transcribe-2.0` (2.1B)
 
-Reusing the exact same MLX engine and generalized Metal kernels immediately lifted `2.0` BF16 from **42.66x** (HF MPS) to **55.22x RTFx** (**1.29x**), while confirming that the 2.1B model cuts bilingual error rates sharply (**EN WER `3.31%` vs `3.95%` [-18%]**, **ZH CER `5.86%` vs `8.40%` [-30%]**).
+To break through the BF16 decoder bandwidth wall (`302 MB/token`) without degrading transcription fidelity, we implemented asymmetric affine quantization modes (`quant_mode: bf16 | q8 | q8-q6 | q6 | q8-q5 | q8-q4 | q4`, group size `128` for encoder Q8 and `64` for decoder Q6/Q4) backed by an atomic local pre-quantized safetensors cache (`~/.cache/asr-mlx/quantized/`):
 
-To break through the BF16 decoder bandwidth wall (`302 MB/token`) without degrading transcription fidelity, we implemented asymmetric affine quantization modes (`quant_mode: bf16 | q8 | q8-q6 | q8-q4 | q4`, group size `128` for encoder Q8 and `64` for decoder Q6/Q4) backed by an atomic local pre-quantized safetensors cache (`~/.cache/cohere-asr/quantized/`):
+| Model / Preset | Quantization | EN WER | ZH CER | Avg Err | 16-Sample `top-1` | `mean_kl` | Active RAM | Warm Load | Idle `B=1` RTFx | Decode tok/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `2.0-bf16` MLX | `bf16` | 3.272% | **5.862%** | **4.567%** | 1.0000 | 8.10e-5 | 4.25 GB | 0.90 s | 48.4x | 320.5 |
+| `2.0-q8` MLX | `Enc Q8 + Dec Q8` | **3.234%** | 5.928% | 4.581% | **1.0000** | 1.13e-4 | 2.27 GB | 0.45 s | 69.8x | 534.4 |
+| **`2.0` MLX (Default)** | **`Enc Q8 + Dec Q6`** | **3.310%** | **5.950%** | **4.630%** | **1.0000** | 1.72e-4 | **2.23 GB** | **0.42 s** | **70.0x** | **549.8** |
+| `2.0-q4` MLX | `Enc Q4 + Dec Q4` | 3.385% | 6.016% | 4.700% | 0.9928 | 1.07e-3 | **1.28 GB** | **0.29 s** | **84.3x** | **830.4** |
 
-| Model / Preset | Quantization | EN WER | ZH CER | Avg Err | 16-Sample `top-1` | `mean_kl` | Active RAM | Warm Load | RTFx | Decode tok/s | vs HF MPS |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `2.0` HF MPS | `bf16` | 3.310% | 5.862% | 4.586% | ref | 0.0 | ~4.40 GB | 4.75 s | 42.66x | 285 | 1.00x |
-| `2.0-bf16` MLX | `bf16` | 3.272% | 5.862% | 4.567% | 1.0000 | 8.10e-5 | 4.26 GB | 0.38 s | 55.22x | 361 | 1.29x |
-| `2.0-q8` MLX | `Enc Q8 + Dec Q8` | **3.234%** | 5.928% | 4.581% | **1.0000** | 1.13e-4 | 2.27 GB | 0.10 s | 81.02x | 634 | 1.90x |
-| **`2.0` MLX (Default)** | **`Enc Q8 + Dec Q6`** | **3.310%** | **5.950%** | **4.630%** | **1.0000** | 1.72e-4 | **2.23 GB** | **0.10 s** | **91.16x** | **779** | **2.14x** |
-| `2.0-q8-q4` MLX | `Enc Q8 + Dec Q4` | 3.347% | 6.060% | 4.704% | 0.9971 | 6.07e-4 | 2.20 GB | 0.10 s | **101.40x** | **1,024** | **2.38x** |
-| `2.0-q4` MLX | `Enc Q4 + Dec Q4` | 3.385% | 6.016% | 4.700% | 0.9928 | 1.07e-3 | **1.28 GB** | **0.07 s** | 100.42x | 1,025 | 2.35x |
-
-*(EN WER, ZH CER, and 16-sample logits measured on the full 240-utterance corpus; single-utterance RTFx measured unthrottled on the identical 48-utterance 524 s stratified slice matching BF16 `55.22x`.)*
+*(EN WER, ZH CER, and 16-sample logits measured on the full 240-utterance corpus; speeds measured under the unified cooled idle protocol in Section 7.)*
 
 **Why `q8-q6` is the Default for `2.0`**:
-- Quantizing the 48-layer encoder to `Q8 (group=128)` halves its memory footprint (4.26 GB → 2.23 GB) and accelerates memory-bound short clips while keeping encoder representation distortion negligible (`mean_kl = 1.13e-4`).
-- Quantizing the bandwidth-bound decoder + LM head to `Q6 (group=64)` increases decode throughput from `361 → 779 tok/s` (**2.16x**) while retaining **100.0% top-1 agreement** with BF16 (`EN WER 3.310%`, identical to HF MPS).
-- Pre-quantized safetensors caching eliminates on-the-fly quantization cost, bringing cold-process warm-cache load time down from `4.75 s` (HF MPS) to **`0.10 s`** (**47x faster startup**).
+- Quantizing the 48-layer encoder to `Q8 (group=128)` halves its memory footprint (4.25 GB → 2.23 GB) and accelerates memory-bound short clips while keeping encoder representation distortion negligible (`mean_kl = 1.13e-4`).
+- Quantizing the bandwidth-bound decoder + LM head to `Q6 (group=64)` increases decode throughput from `320.5 → 549.8 tok/s` while retaining **100.0% top-1 agreement** with BF16 (`EN WER 3.310%`, identical to HF MPS).
+- Pre-quantized safetensors caching eliminates on-the-fly quantization cost, bringing cold-process warm-cache load time down to **`0.29–0.42 s`**.
 
 ---
 
@@ -155,30 +151,19 @@ Real-world audio often exceeds Cohere Transcribe's native 30-second encoder wind
   <img src="assets/figures/sol_and_scaling.png" alt="Figure 2: Stage-Level Wall-Time Decomposition and Long-Audio Scaling" width="100%" />
 </p>
 
-### Adaptive-Noise DP Pause Segmenter ([`segmenter.py`](src/cohere_asr_opt/segmenter.py))
+### Adaptive-Noise DP Pause Segmenter ([`segmenter.py`](src/asr_mlx/segmenter.py))
 
 1. **Zero-Overhead Fast Path**: Recordings `≤ 30.0 s` bypass segmentation entirely (`B=1` direct path).
 2. **Adaptive Noise-Floor Estimation**: Computes 10 ms frame RMS energy in pure NumPy and estimates the ambient noise floor from the lower energy percentile, automatically adapting to both studio recordings and noisy environments (`-40 dB` continuous noise).
 3. **Global Dynamic Programming Cut Selection**: Identifies candidate silence/pause runs (`≥ 350 ms`) and runs DP over segment bounds `[6 s, 30 s]` (target ~22–26 s) to maximize pause depth and duration while avoiding short trailing fragments.
 4. **Speed & Accuracy**: Processes **10 minutes of 16 kHz audio in 2.76 ms** on CPU and placed **100% of cut boundaries inside genuine inter-sentence pauses** (0 mid-sentence cuts) across clean and `-40 dB` noisy multi-sentence streams.
 
-### Automatic Batched GPU Decoding ([`mlx_model.py`](src/cohere_asr_opt/mlx_model.py))
+### Automatic Batched GPU Decoding ([`mlx_model.py`](src/asr_mlx/mlx_model.py) & [`qwen3_mlx_model.py`](src/asr_mlx/qwen3_mlx_model.py))
 
-When segmentation yields multiple chunks, the engine automatically batches decoder execution on GPU (`max_batch = 8` for `2.0`, `max_batch = 12` for `nano`):
+When segmentation yields multiple chunks, the engine automatically batches decoder execution on GPU (`max_batch = 8` for `2.0`, `max_batch = 12` for `nano`, and left-padded batched decoding for `Qwen3-ASR`):
 - **Bucketed Cross-Attention Masking**: Encoded chunk sequences are padded to `padded_t = ceil(max_t / 64) * 64` (at most 6 buckets across 0–30 s) with an exact boolean `cross_mask` passed to `mx.fast.scaled_dot_product_attention`, enabling shape-cached `mx.compile` without graph explosion.
 - **Exact Parity**: Verified **8/8 exact token and text parity** vs sequential `B=1` decoding across `nano`, `2.0`, `2.0-bf16`, and `2.0-q8-q4`.
-- **Throughput Scaling** (stitched real FLEURS streams: EN 149.5 s / 16 sentences → 7 chunks; ZH 205.8 s / 16 sentences → 8 chunks):
-
-| Preset | Stream | Sequential Chunks | Auto-Batched GPU | E2E / Decoder Speedup | Individual → Long-Stream Error |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **`2.0` (`q8-q6`)** | EN 149.5 s (7 chunks) | 102.4x (1.46 s) | **145.9x (1.03 s)** | **1.42x / 3.38x** | 2.70% → **1.80%–2.10%** WER |
-| **`2.0` (`q8-q6`)** | ZH 205.8 s (8 chunks) | 92.4x (2.23 s) | **138.6x (1.49 s)** | **1.50x / 3.28x** | 4.54% → **4.54%–4.88%** CER |
-| `2.0-q8-q4` | EN 149.5 s (7 chunks) | 113.1x (1.32 s) | **152.3x (0.98 s)** | **1.35x / 3.03x** | 2.10% → **1.50%** WER |
-| `2.0-q8-q4` | ZH 205.8 s (8 chunks) | 104.5x (1.97 s) | **144.0x (1.43 s)** | **1.38x / 2.78x** | 4.54% → **4.88%** CER |
-| **`nano` (`bf16`)** | EN 149.5 s (7 chunks) | 147.6x (1.01 s) | **400.6x (0.37 s)** | **2.71x / 5.14x** | 3.60% → 3.90% WER |
-| **`nano` (`bf16`)** | ZH 205.8 s (8 chunks) | 128.5x (1.60 s) | **360.5x (0.57 s)** | **2.81x / 4.45x** | 7.58% → 7.91% CER |
-
-Notably, on English long-form audio, batching multi-sentence chunks actually **improved** WER (`2.70% → 1.80%–2.10%`) because keeping adjacent sentences together inside 20–26 s chunks gives the FastConformer encoder richer acoustic context while clean pause boundaries prevent truncation artifacts.
+- **Long-Stream Accuracy**: Keeping adjacent sentences inside clean 20–26 s pause-aligned chunks improved English WER from `2.70% → 1.80%–2.10%` on `2.0 (q8-q6)` while holding Chinese CER at `4.54%–4.88%`. Full unified idle long-audio throughput numbers across all 4 models are reported in Section 7.
 
 ---
 
@@ -190,7 +175,7 @@ Notably, on English long-form audio, batching multi-sentence chunks actually **i
 
 To make distribution effortless (`uv tool install` / `pip install`), we eliminated every heavy ML and media dependency from the runtime path:
 
-| Subsystem | Removed Dependency | Zero-Bloat Replacement in `cohere-asr-mlx` | Parity / Verification |
+| Subsystem | Removed Dependency | Zero-Bloat Replacement in `asr-mlx` | Parity / Verification |
 | --- | --- | --- | --- |
 | Deep Learning Runtime | `torch`, `transformers`, `safetensors` | Native `mlx` (`mx.load` safetensors) + 5 Metal kernels | `top-1 = 1.0000` (`nano` & `2.0`) |
 | Audio Decoding & Resampling | `torchaudio`, `soundfile`, `librosa`, `ffmpeg` | Stdlib `wave` (16 kHz PCM fast path) + macOS `/usr/bin/afconvert` | Verified on `.wav`, `.m4a`, `.mp3`, `.flac` |
@@ -198,7 +183,7 @@ To make distribution effortless (`uv tool install` / `pip install`), we eliminat
 | Tokenizer & Detokenizer | `tokenizers`, `sentencepiece` | Pure-Python `SimpleTokenizer` parsing `tokenizer.json` | **240/240** exact decode match (both models) |
 | Model Snapshot Resolver | `huggingface_hub` | Offline `~/.cache/huggingface/hub` lookup + stdlib `urllib` fallback | Tested in isolated 4-package venv |
 
-Final clean wheel installation footprint: **4 packages total** (`cohere-asr-mlx`, `mlx`, `mlx-metal`, `numpy`).
+Final clean wheel installation footprint: **4 packages total** (`asr-mlx`, `mlx`, `mlx-metal`, `numpy`).
 
 ---
 
@@ -217,21 +202,22 @@ We extended the same zero-bloat MLX runtime (`mlx` + `numpy` only) to support **
 3. **Why `q8-q5` (`Enc Q8 + Dec Q5`) Dominates Both Qwen3-ASR Sizes**:
    - On M5, `bits=6` suffers a 3x bandwidth drop on Qwen3's 151,936-wide `lm_head` (`18.2 GB/s` vs `58–64 GB/s` for `q8`/`q4`), whereas `q8-q5` preserves full `bf16`/`q8` accuracy while cutting active RAM by `51%–55%` and matching `q4` speed on long-audio batched decoding.
 
-### Full 240-Utterance Bilingual Accuracy & Same-Load 4-Model Speed Comparison
+### Full 240-Utterance Bilingual Accuracy & Unified Idle 4-Model Speed Comparison
 
-*(Accuracy measured on full 240 utterances; same-load speed measured back-to-back at constant `~76 GB/s` shared M5 bandwidth with Cohere anchors included for direct ratio comparison.)*
+*(Accuracy evaluated on full 240 utterances; all speeds measured back-to-back under the clean cooled idle protocol at `~105–112 GB/s` DRAM bandwidth in isolated subprocesses.)*
 
-| Model & Quant | Active RAM | Warm Load | 240-Utt EN WER | 240-Utt ZH CER | Same-Load B=1 RTFx | Same-Load Long EN / ZH (Auto-Batch) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cohere-nano` (`bf16`) | 0.89 GB | 0.33 s | 3.99% | 8.37% | **54.7x** *(135.2x idle)* | — *(401x / 361x idle)* |
-| `cohere-2.0` (`q8-q6`) | 2.23 GB | 0.41 s | **3.31%** | 5.95% | **24.3x** *(91.2x idle)* | 32.0x / 39.4x *(146x / 139x idle)* |
-| `cohere-2.0` (`q4`) | 1.28 GB | 0.28 s | 3.39% | 6.02% | 34.9x *(100.4x idle)* | — |
-| **`qwen3-asr-0.6b` (`q8-q5`)** | **0.92 GB** | **0.20 s** | **4.33%** | **6.35%** | **16.9x** *(29.7x at 86 GB/s)* | **32.0x / 46.3x** |
-| `qwen3-asr-0.6b` (`q8-q4`) | 0.85 GB | 0.19 s | 5.30% | 6.70% | 22.0x | 36.3x / 47.2x |
-| `qwen3-asr-0.6b` (`bf16`) | 1.88 GB | 0.38 s | 4.81% | 6.63% | 12.3x | — |
-| **`qwen3-asr-1.7b` (`q8-q5`)** | **2.14 GB** | **0.43 s** | 3.57% | **5.86%** | **6.8x** | **19.9x / 22.5x** |
-| **`qwen3-asr-1.7b` (`q8`)** | 2.79 GB | 0.49 s | **3.31%** | 5.95% | 5.0x | 17.0x / 18.8x |
-| `qwen3-asr-1.7b` (`q8-q4`) | 1.93 GB | 0.39 s | 3.57% | 6.15% | 7.0x | 19.4x / 20.3x |
-| `qwen3-asr-1.7b` (`bf16`) | 4.70 GB | 1.26 s | — | — | 5.3x | — |
+| Model & Quant | Active RAM | Warm Load | 240-Utt EN WER | 240-Utt ZH CER | Idle `B=1` RTFx | Decode tok/s | Long EN (152 s) | Long ZH (209 s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`cohere-nano` (`q8`)** | **0.51 GB** | 0.14 s | — | — | **163.5x** | **1,009.2** | **460.8x** (0.33 s) | **300.8x** (0.69 s) |
+| **`cohere-nano` (`bf16`)** | 0.89 GB | **0.13 s** | 3.99% | 8.37% | **110.7x** | 598.5 | **346.3x** (0.44 s) | 104.1x (2.00 s) |
+| **`cohere-2.0` (`q4`)** | 1.28 GB | 0.29 s | 3.39% | 6.02% | **84.3x** | **830.4** | 52.1x (2.92 s) | 52.3x (3.99 s) |
+| **`cohere-2.0` (`q8-q6`)** | 2.23 GB | 0.42 s | **3.31%** | 5.95% | **70.0x** | 549.8 | 43.8x (3.48 s) | 46.1x (4.53 s) |
+| `cohere-2.0` (`q8`) | 2.27 GB | 0.45 s | **3.23%** | 5.93% | 69.8x | 534.4 | 50.9x (2.98 s) | 47.9x (4.36 s) |
+| `cohere-2.0` (`bf16`) | 4.25 GB | 0.90 s | 3.27% | **5.86%** | 48.4x | 320.5 | 42.6x (3.57 s) | 36.8x (5.67 s) |
+| **`qwen3-asr-0.6b` (`q8-q5`)** | **0.92 GB** | **0.22 s** | 4.33% | 6.35% | **53.2x** | **158.3** | **50.2x** (3.03 s) | **50.4x** (4.14 s) |
+| `qwen3-asr-0.6b` (`bf16`) | 1.88 GB | 0.38 s | 4.81% | 6.63% | 27.8x | 73.7 | 36.4x (4.18 s) | 35.2x (5.93 s) |
+| **`qwen3-asr-1.7b` (`q8-q5`)** | **2.14 GB** | **0.40 s** | 3.57% | **5.86%** | **23.7x** | **62.6** | **22.5x** (6.75 s) | **23.8x** (8.77 s) |
+| **`qwen3-asr-1.7b` (`q8`)** | 2.79 GB | 0.50 s | **3.31%** | 5.95% | 16.8x | 43.2 | 18.7x (8.12 s) | 20.6x (10.11 s) |
+| `qwen3-asr-1.7b` (`bf16`) | 4.70 GB | 0.79 s | — | — | 9.8x | 24.4 | 13.2x (11.50 s) | 15.2x (13.75 s) |
 
 Based on this Pareto frontier, each of the 4 models exposes at most 2 curated `--preset` entries (`2.0`/`2.0-q4`, `nano`/`nano-q8`, `qwen3-asr-1.7b`/`qwen3-asr-1.7b-q8`, `qwen3-asr-0.6b`/`qwen3-asr-0.6b-bf16`), while `--model` + `--quant` remains available for arbitrary combinations.

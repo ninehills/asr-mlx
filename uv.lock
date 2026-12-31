@@ -57,6 +57,44 @@ wheels = [
 ]
 
 [[package]]
+name = "asr-mlx"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "mlx" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version >= '3.12'" },
+]
+
+[package.optional-dependencies]
+eval = [
+    { name = "jiwer" },
+    { name = "protobuf" },
+    { name = "pyarrow" },
+    { name = "pyyaml" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version >= '3.12'" },
+    { name = "sentencepiece" },
+    { name = "soundfile" },
+    { name = "transformers", extra = ["audio", "torch"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jiwer", marker = "extra == 'eval'", specifier = ">=3.0.0" },
+    { name = "mlx", specifier = ">=0.30.0" },
+    { name = "numpy", specifier = ">=1.26.0" },
+    { name = "protobuf", marker = "extra == 'eval'", specifier = ">=4.0.0" },
+    { name = "pyarrow", marker = "extra == 'eval'", specifier = ">=18.0.0" },
+    { name = "pyyaml", marker = "extra == 'eval'", specifier = ">=6.0.0" },
+    { name = "scipy", marker = "extra == 'eval'", specifier = ">=1.14.0" },
+    { name = "sentencepiece", marker = "extra == 'eval'", specifier = ">=0.2.0" },
+    { name = "soundfile", marker = "extra == 'eval'", specifier = ">=0.12.0" },
+    { name = "transformers", extras = ["audio", "torch"], marker = "extra == 'eval'", specifier = ">=5.27.0" },
+]
+provides-extras = ["eval"]
+
+[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }
@@ -162,44 +200,6 @@ sdist = { url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/45/37/ed
 wheels = [
     { url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl", hash = "sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37", size = 126163, upload-time = "2026-11-06T17:36:59.287Z" },
 ]
-
-[[package]]
-name = "cohere-asr-mlx"
-version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "mlx" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version >= '3.12'" },
-]
-
-[package.optional-dependencies]
-eval = [
-    { name = "jiwer" },
-    { name = "protobuf" },
-    { name = "pyarrow" },
-    { name = "pyyaml" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" }, marker = "python_full_version >= '3.12'" },
-    { name = "sentencepiece" },
-    { name = "soundfile" },
-    { name = "transformers", extra = ["audio", "torch"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "jiwer", marker = "extra == 'eval'", specifier = ">=3.0.0" },
-    { name = "mlx", specifier = ">=0.30.0" },
-    { name = "numpy", specifier = ">=1.26.0" },
-    { name = "protobuf", marker = "extra == 'eval'", specifier = ">=4.0.0" },
-    { name = "pyarrow", marker = "extra == 'eval'", specifier = ">=18.0.0" },
-    { name = "pyyaml", marker = "extra == 'eval'", specifier = ">=6.0.0" },
-    { name = "scipy", marker = "extra == 'eval'", specifier = ">=1.14.0" },
-    { name = "sentencepiece", marker = "extra == 'eval'", specifier = ">=0.2.0" },
-    { name = "soundfile", marker = "extra == 'eval'", specifier = ">=0.12.0" },
-    { name = "transformers", extras = ["audio", "torch"], marker = "extra == 'eval'", specifier = ">=5.27.0" },
-]
-provides-extras = ["eval"]
 
 [[package]]
 name = "colorama"

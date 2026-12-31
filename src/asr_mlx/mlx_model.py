@@ -39,13 +39,14 @@ def _quant_cache_path(root: Path, quant_mode: str) -> Path:
         model_dir_name = f"{root.parent.parent.name}_{root.name[:12]}"
     else:
         model_dir_name = root.name
-    return (
-        Path.home()
-        / ".cache"
-        / "cohere-asr"
-        / "quantized"
-        / f"{model_dir_name}_{quant_mode}_{_QUANT_CACHE_VERSION}.safetensors"
-    )
+    fname = f"{model_dir_name}_{quant_mode}_{_QUANT_CACHE_VERSION}.safetensors"
+    primary = Path.home() / ".cache" / "asr-mlx" / "quantized" / fname
+    if primary.exists():
+        return primary
+    legacy = Path.home() / ".cache" / "cohere-asr" / "quantized" / fname
+    if legacy.exists():
+        return legacy
+    return primary
 
 
 def _fold_bn_into_dw_conv(
@@ -609,7 +610,7 @@ class CohereAsrV2MLXModel:
             mx.save_safetensors(
                 str(tmp_path),
                 store,
-                metadata={"quant_mode": self.quant_mode, "format": f"cohere-asr-mlx-q-{_QUANT_CACHE_VERSION}"},
+                metadata={"quant_mode": self.quant_mode, "format": f"asr-mlx-q-{_QUANT_CACHE_VERSION}"},
             )
             os.replace(tmp_path, cache_path)
         except OSError:

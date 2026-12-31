@@ -1,4 +1,4 @@
-"""Entry point for `python -m cohere_asr_opt`."""
+"""Entry point for `python -m asr_mlx`."""
 
 from .cli import main
 

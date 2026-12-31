@@ -56,7 +56,7 @@ class TranscribeResult:
     align_ms: float = 0.0
 
 
-class CohereTranscribeEngine:
+class AsrEngine:
     """Unified Apple MLX ASR engine supporting Cohere Transcribe 2.0 and Qwen3-ASR model families."""
 
     backend_name: str = "mlx-bf16"
@@ -204,7 +204,7 @@ class CohereTranscribeEngine:
         self.model = self._qwen_model  # type: ignore[assignment]
 
     @classmethod
-    def from_preset(cls, name: str = DEFAULT_PRESET, **kwargs) -> "CohereTranscribeEngine":
+    def from_preset(cls, name: str = DEFAULT_PRESET, **kwargs) -> "AsrEngine":
         return cls(preset=get_preset(name), **kwargs)
 
     def synchronize(self) -> None:
@@ -811,3 +811,6 @@ class CohereTranscribeEngine:
         )
         mx.eval(logits)
         return np.asarray(logits, dtype=np.float32)
+
+
+CohereTranscribeEngine = AsrEngine

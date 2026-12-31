@@ -20,7 +20,7 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cohere_asr_opt import CohereTranscribeEngine
+from asr_mlx import CohereTranscribeEngine
 from sre.bench.metrics import compute_bilingual_metrics
 
 

@@ -95,7 +95,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="cohere-2.0",
         repo_id="CohereLabs/cohere-transcribe-2.0",
         family="cohere",
-        description="Cohere 2.0 (2.1B Q8-Q6 sweet spot: lossless EN/ZH quality, ~91x RTFx, 2.2 GB)",
+        description="Cohere 2.0 (2.1B Q8-Q6 sweet spot: EN 3.31%, ZH 5.95%, 70x RTFx, 2.23 GB)",
         quant_mode="q8-q6",
         aliases=("cohere-2.0", "cohere-transcribe-2.0", "full", "2b", "large", "2.0-q8-q6"),
     ),
@@ -104,7 +104,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="cohere-2.0",
         repo_id="CohereLabs/cohere-transcribe-2.0",
         family="cohere",
-        description="Cohere 2.0 (2.1B Q4 compact/fast: 1.28 GB RAM, ~100x RTFx)",
+        description="Cohere 2.0 (2.1B Q4 compact/fast: 84x RTFx, 1.28 GB)",
         quant_mode="q4",
         aliases=("cohere-2.0-q4", "full-q4", "2b-q4"),
     ),
@@ -113,7 +113,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         family="cohere",
-        description="Cohere 2.0 Nano (456M BF16 lossless: ~135x RTFx, 0.89 GB)",
+        description="Cohere 2.0 Nano (456M BF16 lossless: 111x RTFx, 0.89 GB)",
         quant_mode="bf16",
         aliases=("cohere-nano", "2.0-nano", "cohere-transcribe-2.0-nano", "nano-bf16"),
     ),
@@ -122,7 +122,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         family="cohere",
-        description="Cohere 2.0 Nano (456M Q8 ultra-light: ~0.50 GB RAM)",
+        description="Cohere 2.0 Nano (456M Q8 ultra-fast: 163x RTFx, 0.51 GB)",
         quant_mode="q8",
         aliases=("cohere-nano-q8", "2.0-nano-q8"),
     ),
@@ -131,7 +131,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="qwen3-asr-1.7b",
         repo_id="Qwen/Qwen3-ASR-1.7B",
         family="qwen3_asr",
-        description="Qwen3-ASR-1.7B (Q8-Q5 sweet spot: best ZH CER 5.86%, EN 3.57%, 2.14 GB)",
+        description="Qwen3-ASR-1.7B (Q8-Q5 sweet spot: ZH 5.86%, EN 3.57%, 24x RTFx, 2.14 GB)",
         init_kv_cache_len=256,
         quant_mode="q8-q5",
         aliases=("qwen3-1.7b", "qwen3-asr-1.7b-q8-q5"),
@@ -141,7 +141,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="qwen3-asr-1.7b",
         repo_id="Qwen/Qwen3-ASR-1.7B",
         family="qwen3_asr",
-        description="Qwen3-ASR-1.7B (Q8 max accuracy: EN 3.31%, ZH 5.95%, 2.79 GB)",
+        description="Qwen3-ASR-1.7B (Q8 max accuracy: EN 3.31%, ZH 5.95%, 17x RTFx, 2.79 GB)",
         init_kv_cache_len=256,
         quant_mode="q8",
         aliases=("qwen3-1.7b-q8",),
@@ -151,7 +151,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="qwen3-asr-0.6b",
         repo_id="Qwen/Qwen3-ASR-0.6B",
         family="qwen3_asr",
-        description="Qwen3-ASR-0.6B (Q8-Q5 sweet spot: EN 4.33%, ZH 6.35%, 0.92 GB)",
+        description="Qwen3-ASR-0.6B (Q8-Q5 sweet spot: EN 4.33%, ZH 6.35%, 53x RTFx, 0.92 GB)",
         init_kv_cache_len=256,
         quant_mode="q8-q5",
         aliases=("qwen3-0.6b", "qwen3-asr-0.6b-q8-q5"),
@@ -161,7 +161,7 @@ PRESETS: dict[str, ModelPreset] = {
         model="qwen3-asr-0.6b",
         repo_id="Qwen/Qwen3-ASR-0.6B",
         family="qwen3_asr",
-        description="Qwen3-ASR-0.6B (BF16 exact lossless: EN 4.81%, ZH 6.63%, 1.88 GB)",
+        description="Qwen3-ASR-0.6B (BF16 exact lossless: EN 4.81%, ZH 6.63%, 28x RTFx, 1.88 GB)",
         init_kv_cache_len=256,
         quant_mode="bf16",
         aliases=("qwen3-0.6b-bf16",),
@@ -185,7 +185,7 @@ _QWEN_META_FILES = (
 DOWNLOAD_SOURCES: tuple[str, ...] = ("huggingface", "modelscope", "hf-mirror")
 VALID_SOURCE_MODES: tuple[str, ...] = ("auto", *DOWNLOAD_SOURCES)
 
-_USER_AGENT = "cohere-asr-mlx/0.2"
+_USER_AGENT = "asr-mlx/0.2"
 _PROBE_BYTES = 512 * 1024  # 512 KB range sample for realistic throughput probing
 _PROBE_TIMEOUT_S = 5.0
 _PROBE_CACHE: dict[str, list[SourceProbeResult]] = {}
@@ -377,7 +377,7 @@ def probe_download_sources(
 
 
 def _select_ordered_sources(repo_id: str, source: str | None, probe_file: str = "model.safetensors") -> list[str]:
-    eff = (source or os.environ.get("COHERE_DOWNLOAD_SOURCE") or "auto").strip()
+    eff = (source or os.environ.get("ASR_MLX_DOWNLOAD_SOURCE") or os.environ.get("COHERE_DOWNLOAD_SOURCE") or "auto").strip()
     low = eff.lower()
 
     if low != "auto":
@@ -510,10 +510,14 @@ def ensure_alignment_tokenizer_file(
     if preset is None:
         raise FileNotFoundError(f"Missing {_ALIGNMENT_TOKENIZER_REL} in local model directory: {model_root}")
 
-    fallback_dir = Path.home() / ".cache" / "cohere-asr" / "models" / preset.repo_id.replace("/", "--")
+    repo_slug = preset.repo_id.replace("/", "--")
+    for cache_root in ("asr-mlx", "cohere-asr"):
+        cand = Path.home() / ".cache" / cache_root / "models" / repo_slug / _ALIGNMENT_TOKENIZER_REL
+        if cand.exists():
+            return cand
+
+    fallback_dir = Path.home() / ".cache" / "asr-mlx" / "models" / repo_slug
     fallback_file = fallback_dir / _ALIGNMENT_TOKENIZER_REL
-    if fallback_file.exists():
-        return fallback_file
 
     _download_files_with_fallback(
         preset.repo_id,
@@ -558,10 +562,14 @@ def resolve_model_dir(
     if _has_core_files(ms_dir, fam):
         return ms_dir, preset
 
-    # 3. Check standalone cache directory (~/.cache/cohere-asr/models/<repo>)
-    local_dir = Path.home() / ".cache" / "cohere-asr" / "models" / preset.repo_id.replace("/", "--")
+    # 3. Check standalone cache directories (~/.cache/asr-mlx/models/<repo>, legacy ~/.cache/cohere-asr/models/<repo>)
+    repo_slug = preset.repo_id.replace("/", "--")
+    local_dir = Path.home() / ".cache" / "asr-mlx" / "models" / repo_slug
     if _has_core_files(local_dir, fam):
         return local_dir, preset
+    legacy_dir = Path.home() / ".cache" / "cohere-asr" / "models" / repo_slug
+    if _has_core_files(legacy_dir, fam):
+        return legacy_dir, preset
 
     # 4. Download using built-in zero-dependency downloader with parallel speed probing & mirror fallback
     if fam == "qwen3_asr":

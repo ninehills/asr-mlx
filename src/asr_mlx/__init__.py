@@ -1,7 +1,7 @@
 """Unified Apple MLX inference engine for Cohere Transcribe 2.0 (nano & 2.0) and Qwen3-ASR (0.6B & 1.7B)."""
 
 from .alignment import SubtitleSegment, WordTimestamp, format_srt, format_timestamped_text, format_vtt
-from .engine import CohereTranscribeEngine, TranscribeResult, load_audio_16k_mono
+from .engine import AsrEngine, CohereTranscribeEngine, TranscribeResult, load_audio_16k_mono
 from .mlx_model import QUANT_MODES
 from .presets import (
     DOWNLOAD_SOURCES,
@@ -19,6 +19,7 @@ from .presets import (
 from .segmenter import find_segment_boundaries, segment_waveform
 
 __all__ = [
+    "AsrEngine",
     "CohereTranscribeEngine",
     "TranscribeResult",
     "SubtitleSegment",

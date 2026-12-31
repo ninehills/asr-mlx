@@ -1,7 +1,7 @@
 """Reusable evaluation & comparison runner for any Cohere Transcribe 2.0 preset (nano & 2.0).
 
 Supports both the official Hugging Face Transformers MPS BF16 baseline and the unified
-Apple MLX BF16 engine (`cohere_asr_opt`) on the exact same frozen 240-utterance EN+ZH dataset.
+Apple MLX BF16 engine (`asr_mlx`) on the exact same frozen 240-utterance EN+ZH dataset.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from cohere_asr_opt import CohereTranscribeEngine, resolve_model_dir
+from asr_mlx import CohereTranscribeEngine, resolve_model_dir
 from sre.bench.metrics import compute_bilingual_metrics
 from sre.bench.run import load_dataset
 from sre.check.verify import kl_divergence
@@ -56,7 +56,7 @@ class HFBaselineEngine:
         max_new_tokens: int = 256,
         measure_stages: bool = False,
     ):
-        from cohere_asr_opt.engine import TranscribeResult
+        from asr_mlx.engine import TranscribeResult
 
         torch = self._torch
         t0 = time.perf_counter()

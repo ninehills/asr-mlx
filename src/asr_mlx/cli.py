@@ -8,7 +8,7 @@ import sys
 import time
 
 from .alignment import SubtitleSegment, format_srt, format_vtt
-from .engine import CohereTranscribeEngine
+from .engine import AsrEngine
 from .mlx_model import QUANT_MODES
 from .presets import MODELS, PRESETS
 
@@ -19,7 +19,7 @@ def _serialize_segments(segments: list[SubtitleSegment]) -> list[dict]:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="cohere-asr",
+        prog="asr-mlx",
         description="Unified Apple MLX ASR engine for Cohere Transcribe 2.0 (nano & 2.0) and Qwen3-ASR (0.6B & 1.7B).",
     )
     p.add_argument(
@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--quant",
         choices=list(QUANT_MODES.keys()),
         default=None,
-        help="Weight quantization mode: bf16, q8, q8-q6, q6, q8-q4, or q4 (default: preset/model default).",
+        help="Weight quantization mode: bf16, q8, q8-q6, q6, q8-q5, q8-q4, or q4 (default: preset/model default).",
     )
     p.add_argument(
         "--language",
@@ -100,9 +100,9 @@ def main(argv: list[str] | None = None) -> int:
 
     t_load = time.perf_counter()
     if args.model is not None:
-        engine = CohereTranscribeEngine(model=args.model, quant_mode=args.quant)
+        engine = AsrEngine(model=args.model, quant_mode=args.quant)
     else:
-        engine = CohereTranscribeEngine(preset=args.preset or "2.0", quant_mode=args.quant)
+        engine = AsrEngine(preset=args.preset or "2.0", quant_mode=args.quant)
     load_s = time.perf_counter() - t_load
 
     total_audio_s = 0.0
