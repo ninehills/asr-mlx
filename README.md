@@ -18,7 +18,7 @@
 `asr-mlx` 仅依赖 `mlx` 与 `numpy`（无需 PyTorch、Transformers 或 FFmpeg），通过单一命令行支持 **4 个主流开源 ASR 模型**，自动处理任意格式长短音视频（`.wav`/`.mp3`/`.m4a`/`.flac`/`.mp4`）、句间停顿切段并发推理、字幕时间轴导出（JSON / SRT / VTT）以及国内下载源自动测速切换。
 
 <p align="center">
-  <img src="assets/figures/pareto_frontier.png" alt="Apple M5 速度与双语识别准确率帕累托前沿" width="100%" />
+  <img src="assets/figures/models_overview.png" alt="asr-mlx 全模型速度、准确率与显存对比总览" width="100%" />
 </p>
 
 ## 安装
@@ -56,6 +56,10 @@ asr-mlx --list
 ```
 
 > 镜像测速、模型下载、加载、分批推理进度条与最终性能统计均默认展示在 `stderr`，`stdout` 保持纯净可直接管道重定向。
+
+<p align="center">
+  <img src="assets/figures/cli_demo.gif" alt="asr-mlx 命令行实时进度与性能统计演示" width="88%" />
+</p>
 
 ### 常用参数
 

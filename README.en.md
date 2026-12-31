@@ -18,7 +18,7 @@
 `asr-mlx` requires only `mlx` and `numpy` (no PyTorch, Transformers, or FFmpeg). A single CLI runs **4 open-source ASR models** with automatic audio/video decoding (`.wav`/`.mp3`/`.m4a`/`.flac`/`.mp4`), pause-aware long-audio segmentation & GPU batching, subtitle export (JSON / SRT / VTT), and automatic mirror speed probing.
 
 <p align="center">
-  <img src="assets/figures/pareto_frontier.png" alt="Speed-Accuracy Pareto Frontier on Apple M5" width="100%" />
+  <img src="assets/figures/models_overview.png" alt="asr-mlx All-Model Speed, Accuracy and Memory Overview" width="100%" />
 </p>
 
 ## Installation
@@ -56,6 +56,10 @@ asr-mlx --list
 ```
 
 > Live progress (mirror probing, download, loading, batched inference) and final performance summary render to `stderr`, keeping `stdout` clean for piping.
+
+<p align="center">
+  <img src="assets/figures/cli_demo.gif" alt="asr-mlx CLI live TUI progress and performance summary demo" width="88%" />
+</p>
 
 ### CLI Options
 
