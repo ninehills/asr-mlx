@@ -65,7 +65,7 @@ cd cohere-asr-mlx
 uv tool install .
 ```
 
-> 首次运行时会自动下载模型权重（优先复用已有的 `~/.cache/huggingface/hub` 缓存，否则通过 Python 标准库 `urllib` 下载至 `~/.cache/cohere-asr/models`）。下载前会自动并行探测 **Hugging Face**、**ModelScope（魔搭国内源）** 与 **hf-mirror** 的实时吞吐并切换到最快源；也可通过 `--source`、`COHERE_DOWNLOAD_SOURCE`、`HF_ENDPOINT` 或 `HF_TOKEN` 手动指定。
+> 首次运行时会自动下载模型权重（优先复用已有的 `~/.cache/huggingface/hub` 缓存，否则通过 Python 标准库 `urllib` 下载至 `~/.cache/cohere-asr/models`）。下载前会自动并行探测 **Hugging Face**、**ModelScope（魔搭国内源）** 与 **hf-mirror** 的实时吞吐并切换到最快源；也可通过 `COHERE_DOWNLOAD_SOURCE=huggingface|modelscope|hf-mirror`、`HF_ENDPOINT` 或 `HF_TOKEN` 环境变量手动指定。
 
 ---
 
@@ -88,16 +88,6 @@ cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
 cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
 cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
 
-# 在 JSON 字幕中额外附带 10ms 词级时间戳，或用 --no-timestamps 关闭时间轴换取极限吞吐
-cohere-asr --preset 2.0 --json --word-timestamps clip1.wav
-cohere-asr --preset 2.0 --json --no-timestamps clip1.wav
-
-# 纯文本模式输出带时间轴的拆句结果（[mm:ss.cc -> mm:ss.cc] 句子）
-cohere-asr --preset 2.0 --timestamps lecture.m4a
-
-# 手动指定下载源（默认 auto 自动测速切换最快源）
-cohere-asr --preset 2.0 --source modelscope recording.wav
-
 # 超长音频（播客、访谈、会议录音）：自动按句间停顿切段并自动 GPU 并发识别
 cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
 
@@ -114,14 +104,9 @@ cohere-asr --list-presets
 | `--quant` | *(随预设)* | 手动覆盖权重量化模式：`bf16`、`q8`、`q8-q6`、`q8-q4` 或 `q4`。 |
 | `--language` | `auto` | 语言代码（如 `zh`、`en`、`ja`），省略或传 `auto` 时自动识别语种。 |
 | `--mode` | `verbatim` | 转写风格：`verbatim`（逐字原样保留）或 `clean`（清理口语停顿与重复）。 |
-| `--max-new-tokens` | `256` | 单段音频最大生成 token 数。 |
-| `--format` | `text` | 输出格式：`text`（纯文本）、`json`（默认含拆句时间轴 `segments`）、`srt` 或 `vtt`。 |
+| `--format` | `text` | 输出格式：`text`（纯文本）、`json`（含拆句时间轴 `segments`）、`srt` 或 `vtt`。 |
 | `--json` | `false` | `--format json` 快捷开关，按行输出结构化 JSON（默认含拆句字幕时间轴 `segments`）。 |
-| `--timestamps` / `--no-timestamps` | *(随格式)* | 显式开启或关闭拆句时间轴（`json`/`srt`/`vtt` 默认开启，`text` 默认关闭）。 |
-| `--word-timestamps` | `false` | 在 JSON 每条字幕 `segments` 中附带 10ms 词级时间戳 `words`（自动开启 `--timestamps`）。 |
-| `--max-segment-chars` | 中 `28` / 英 `84` | 单条字幕最大字数上限，超出时优先在子句标点或停顿处柔和折分。 |
-| `--max-segment-s` | `8.0` | 单条字幕最大时长（秒），超出时柔和折分。 |
-| `--source` | `auto` | 模型下载源：`auto`（并行测速自动切换）、`huggingface`、`modelscope` 或 `hf-mirror`。 |
+| `--max-new-tokens` | `256` | 单段音频最大生成 token 数。 |
 | `--stats` | `false` | 在 `stderr` 打印模型加载耗时、推理耗时、实时倍数（RTFx）与切段数。 |
 
 ---

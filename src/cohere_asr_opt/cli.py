@@ -7,20 +7,14 @@ import json
 import sys
 import time
 
-from .alignment import SubtitleSegment, format_srt, format_timestamped_text, format_vtt
+from .alignment import SubtitleSegment, format_srt, format_vtt
 from .engine import CohereTranscribeEngine
 from .mlx_model import QUANT_MODES
-from .presets import PRESETS, VALID_SOURCE_MODES
+from .presets import PRESETS
 
 
-def _serialize_segments(segments: list[SubtitleSegment], include_words: bool) -> list[dict]:
-    out: list[dict] = []
-    for seg in segments:
-        item: dict = {"start": seg.start, "end": seg.end, "text": seg.text}
-        if include_words and seg.words is not None:
-            item["words"] = [{"word": w.word, "start": w.start, "end": w.end} for w in seg.words]
-        out.append(item)
-    return out
+def _serialize_segments(segments: list[SubtitleSegment]) -> list[dict]:
+    return [{"start": seg.start, "end": seg.end, "text": seg.text} for seg in segments]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,49 +49,20 @@ def build_parser() -> argparse.ArgumentParser:
         default="verbatim",
         help="Transcript style: 'verbatim' (keeps disfluencies) or 'clean' (default: verbatim).",
     )
-    p.add_argument("--max-new-tokens", type=int, default=256, help="Max generated tokens per chunk.")
     p.add_argument(
         "--format",
         choices=["text", "json", "srt", "vtt"],
         default=None,
         dest="output_format",
-        help="Output format: 'text' (default), 'json' (includes sentence timestamps by default), 'srt', or 'vtt'.",
+        help="Output format: 'text' (default), 'json' (with sentence subtitle timestamps), 'srt', or 'vtt'.",
     )
     p.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
-        help="Shorthand for --format json (emits structured JSON lines with sentence-level subtitle segments by default).",
+        help="Shorthand for --format json (outputs JSON lines with sentence-level subtitle timestamps).",
     )
-    p.add_argument(
-        "--timestamps",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable/disable sentence-level subtitle timestamps (default: on for json/srt/vtt, off for text).",
-    )
-    p.add_argument(
-        "--word-timestamps",
-        action="store_true",
-        help="Also include 10ms word-level timestamps inside each JSON segment (implies --timestamps).",
-    )
-    p.add_argument(
-        "--max-segment-chars",
-        type=int,
-        default=None,
-        help="Max characters per subtitle segment before soft splitting (default: 28 for CJK, 84 for Latin).",
-    )
-    p.add_argument(
-        "--max-segment-s",
-        type=float,
-        default=8.0,
-        help="Max duration in seconds per subtitle segment before soft splitting (default: 8.0).",
-    )
-    p.add_argument(
-        "--source",
-        choices=list(VALID_SOURCE_MODES),
-        default="auto",
-        help="Model download source: 'auto' (parallel speed probe across HF / ModelScope / hf-mirror), 'huggingface', 'modelscope', or 'hf-mirror'.",
-    )
+    p.add_argument("--max-new-tokens", type=int, default=256, help="Max generated tokens per chunk.")
     p.add_argument("--stats", action="store_true", help="Print latency and RTFx stats to stderr.")
     p.add_argument("--list-presets", action="store_true", help="List available model presets and exit.")
     return p
@@ -125,26 +90,11 @@ def main(argv: list[str] | None = None) -> int:
     if fmt is None:
         fmt = "text"
 
-    if fmt in ("srt", "vtt"):
-        if args.timestamps is False:
-            parser.error(f"--format {fmt} requires timestamps and cannot be combined with --no-timestamps")
-        want_timestamps = True
-    elif fmt == "json":
-        want_timestamps = True if args.timestamps is None else bool(args.timestamps)
-    else:
-        want_timestamps = bool(args.timestamps)
-
-    if args.word_timestamps:
-        want_timestamps = True
-
+    want_timestamps = fmt in ("json", "srt", "vtt")
     lang = None if (args.language is None or args.language.lower() == "auto") else args.language
 
     t_load = time.perf_counter()
-    engine = CohereTranscribeEngine(
-        preset=args.preset,
-        quant_mode=args.quant,
-        download_source=args.source,
-    )
+    engine = CohereTranscribeEngine(preset=args.preset, quant_mode=args.quant)
     load_s = time.perf_counter() - t_load
 
     total_audio_s = 0.0
@@ -160,9 +110,6 @@ def main(argv: list[str] | None = None) -> int:
             max_new_tokens=args.max_new_tokens,
             measure_stages=args.stats or fmt == "json",
             return_timestamps=want_timestamps,
-            word_timestamps=args.word_timestamps,
-            max_segment_chars=args.max_segment_chars,
-            max_segment_s=args.max_segment_s,
         )
         total_audio_s += dur_s
         total_wall_s += res.total_ms / 1e3
@@ -183,13 +130,12 @@ def main(argv: list[str] | None = None) -> int:
                 "prep_ms": round(res.prep_ms, 2),
                 "enc_ms": round(res.enc_ms, 2),
                 "dec_ms": round(res.dec_ms, 2),
+                "align_ms": round(res.align_ms, 2),
                 "tokens": res.num_generated_tokens,
                 "rtfx": round(rtfx, 2),
                 "text": res.text,
+                "segments": _serialize_segments(res.segments or []),
             }
-            if want_timestamps and res.segments is not None:
-                row["align_ms"] = round(res.align_ms, 2)
-                row["segments"] = _serialize_segments(res.segments, include_words=args.word_timestamps)
             if res.num_chunks > 1:
                 row["chunks"] = res.num_chunks
             print(json.dumps(row, ensure_ascii=False), flush=True)
@@ -202,17 +148,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("", flush=True)
             print(format_vtt(res.segments or []), flush=True)
         else:
-            if want_timestamps and res.segments is not None:
-                rendered = format_timestamped_text(res.segments)
-                if len(args.audio) > 1:
-                    print(f"=== {path} ===\n{rendered}", flush=True)
-                else:
-                    print(rendered, flush=True)
+            if len(args.audio) > 1:
+                print(f"[{path}] {res.text}", flush=True)
             else:
-                if len(args.audio) > 1:
-                    print(f"[{path}] {res.text}", flush=True)
-                else:
-                    print(res.text, flush=True)
+                print(res.text, flush=True)
 
     if args.stats and fmt != "json":
         agg_rtfx = total_audio_s / max(1e-9, total_wall_s)

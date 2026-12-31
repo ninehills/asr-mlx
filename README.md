@@ -65,7 +65,7 @@ cd cohere-asr-mlx
 uv tool install .
 ```
 
-> Model weights are downloaded automatically on first run (reusing `~/.cache/huggingface/hub` if already cached, or saving to `~/.cache/cohere-asr/models` via stdlib `urllib`). When downloading, `cohere-asr` automatically probes **Hugging Face**, **ModelScope** (fast China mirror), and **hf-mirror** in parallel and switches to the fastest source (override with `--source` / `COHERE_DOWNLOAD_SOURCE` or `HF_ENDPOINT` / `HF_TOKEN`).
+> Model weights are downloaded automatically on first run (reusing `~/.cache/huggingface/hub` if already cached, or saving to `~/.cache/cohere-asr/models` via stdlib `urllib`). When downloading, `cohere-asr` automatically probes **Hugging Face**, **ModelScope** (fast China mirror), and **hf-mirror** in parallel and switches to the fastest source (override with `COHERE_DOWNLOAD_SOURCE=huggingface|modelscope|hf-mirror`, `HF_ENDPOINT`, or `HF_TOKEN`).
 
 ---
 
@@ -88,16 +88,6 @@ cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
 cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
 cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
 
-# JSON with 10ms word-level timestamps inside each segment (or disable timestamps with --no-timestamps)
-cohere-asr --preset 2.0 --json --word-timestamps clip1.wav
-cohere-asr --preset 2.0 --json --no-timestamps clip1.wav
-
-# Timestamped plain text lines ([mm:ss.cc -> mm:ss.cc] sentence)
-cohere-asr --preset 2.0 --timestamps lecture.m4a
-
-# Explicitly select download mirror (default: auto speed probe across HF / ModelScope / hf-mirror)
-cohere-asr --preset 2.0 --source modelscope recording.wav
-
 # Long audio (podcasts, interviews, meetings): auto-segments at pauses & auto-batches on GPU
 cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
 
@@ -114,14 +104,9 @@ cohere-asr --list-presets
 | `--quant` | *(preset)* | Override quantization mode: `bf16`, `q8`, `q8-q6`, `q8-q4`, or `q4`. |
 | `--language` | `auto` | ISO language code (`en`, `zh`, `ja`, etc.) or `auto` for automatic language detection. |
 | `--mode` | `verbatim` | Transcript style: `verbatim` (exact speech) or `clean` (disfluencies removed). |
+| `--format` | `text` | Output format: `text` (plain text), `json` (with sentence subtitle `segments`), `srt`, or `vtt`. |
+| `--json` | `false` | Shorthand for `--format json` (emits JSON Lines with sentence-level subtitle `segments`). |
 | `--max-new-tokens` | `256` | Maximum generated tokens per audio chunk. |
-| `--format` | `text` | Output format: `text`, `json` (includes `segments` by default), `srt`, or `vtt`. |
-| `--json` | `false` | Shorthand for `--format json` (emits JSON Lines with sentence-level subtitle `segments` by default). |
-| `--timestamps` / `--no-timestamps` | *(auto)* | Enable or disable sentence-level timestamps (default: on for `json`/`srt`/`vtt`, off for `text`). |
-| `--word-timestamps` | `false` | Include 10ms word-level `words` inside each JSON segment (implies `--timestamps`). |
-| `--max-segment-chars` | `28` CJK / `84` Latin | Max characters per subtitle segment before soft splitting on clause punctuation / pauses. |
-| `--max-segment-s` | `8.0` | Max duration (seconds) per subtitle segment before soft splitting. |
-| `--source` | `auto` | Model download source: `auto` (parallel speed probe), `huggingface`, `modelscope`, or `hf-mirror`. |
 | `--stats` | `false` | Print load time, wall time, RTFx, and chunk count summary to `stderr`. |
 
 ---
