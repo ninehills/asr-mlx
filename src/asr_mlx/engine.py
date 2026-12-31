@@ -378,46 +378,54 @@ class AsrEngine:
         )
         chunks = [waveform[s:e] for s, e in bounds]
         n_chunks = len(chunks)
-        max_batch = 6 if self._qwen_model.dec_hidden >= 2048 else 8
+        # Single-pass batching up to 12/10 chunks amortizes 28-layer LLM weight reads across all chunks
+        # rather than splitting 7-9 chunk clips into two separate full weight-read passes.
+        max_batch = 10 if self._qwen_model.dec_hidden >= 2048 else 12
 
         indexed = list(enumerate(chunks))
         if n_chunks > max_batch:
             indexed.sort(key=lambda item: item[1].shape[0])
 
+        n_batches = (n_chunks + max_batch - 1) // max_batch
+        base_b, extra_b = divmod(n_chunks, n_batches)
+        micro_batches: list[list[tuple[int, np.ndarray]]] = []
+        cursor = 0
+        for bi in range(n_batches):
+            sz = base_b + (1 if bi < extra_b else 0)
+            micro_batches.append(indexed[cursor : cursor + sz])
+            cursor += sz
+
         ordered_gen_ids: list[list[int]] = [[] for _ in range(n_chunks)]
         prep_ms = (time.perf_counter() - t_seg0) * 1e3 if measure_stages else 0.0
         enc_ms = dec_ms = align_ms = 0.0
 
-        for b_start in range(0, n_chunks, max_batch):
-            micro_batch = indexed[b_start : b_start + max_batch]
-            batch_embeds: list[mx.array] = []
-
+        for micro_batch in micro_batches:
             if measure_stages:
-                for _, chunk in micro_batch:
-                    tp0 = time.perf_counter()
-                    mel_ft, valid_frames = self._qwen_fe.extract(chunk)
-                    mx.eval(mel_ft)
-                    tp1 = time.perf_counter()
-                    prep_ms += (tp1 - tp0) * 1e3
+                tp0 = time.perf_counter()
+                mels_vf = [self._qwen_fe.extract(chunk) for _, chunk in micro_batch]
+                mx.eval(*[m for m, _ in mels_vf])
+                tp1 = time.perf_counter()
+                prep_ms += (tp1 - tp0) * 1e3
 
-                    audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
-                    input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
-                    mx.eval(input_emb)
-                    te1 = time.perf_counter()
-                    enc_ms += (te1 - tp1) * 1e3
-                    batch_embeds.append(input_emb)
+                aud_embs = self._qwen_model.encode_audio_batch(mels_vf)
+                batch_embeds = [
+                    self._qwen_model.build_input_embeds(prefix_ids, ae, suffix_ids) for ae in aud_embs
+                ]
+                mx.eval(*batch_embeds)
+                te1 = time.perf_counter()
+                enc_ms += (te1 - tp1) * 1e3
 
                 td0 = time.perf_counter()
                 batch_ids = self._qwen_model.batch_greedy_decode(batch_embeds, max_new_tokens=max_new_tokens)
                 self.synchronize()
                 dec_ms += (time.perf_counter() - td0) * 1e3
             else:
-                for _, chunk in micro_batch:
-                    mel_ft, valid_frames = self._qwen_fe.extract(chunk)
-                    audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
-                    input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
-                    mx.async_eval(input_emb)
-                    batch_embeds.append(input_emb)
+                mels_vf = [self._qwen_fe.extract(chunk) for _, chunk in micro_batch]
+                aud_embs = self._qwen_model.encode_audio_batch(mels_vf)
+                batch_embeds = [
+                    self._qwen_model.build_input_embeds(prefix_ids, ae, suffix_ids) for ae in aud_embs
+                ]
+                mx.async_eval(*batch_embeds)
                 batch_ids = self._qwen_model.batch_greedy_decode(batch_embeds, max_new_tokens=max_new_tokens)
 
             for (orig_idx, _), gids in zip(micro_batch, batch_ids):
