@@ -234,7 +234,7 @@ class ProgressUI:
 
         with self._lock:
             if self.is_tty:
-                box_w = min(self._cols(), 86)
+                box_w = min(self._cols(), 92)
                 inner_w = box_w - 2
                 title = " asr-mlx "
                 rule_len = max(2, inner_w - len(title) - 1)
@@ -396,7 +396,7 @@ class ProgressUI:
                 if self._total_align_s > 0:
                     stage_parts.append(f"align {self._total_align_s:.2f}s")
                 if self._active_gb > 0:
-                    stage_parts.append(f"mem {self._active_gb:.2f} GB")
+                    stage_parts.append(f"ram {self._active_gb:.2f}GB")
                 stage_line = " · ".join(stage_parts)
 
                 meta_parts = [
@@ -411,7 +411,7 @@ class ProgressUI:
                 meta_line = " · ".join(meta_parts)
 
                 if self.is_tty:
-                    box_w = min(self._cols(), 86)
+                    box_w = min(self._cols(), 92)
                     inner_w = box_w - 2
                     title = " summary "
                     rule_len = max(2, inner_w - len(title) - 1)
