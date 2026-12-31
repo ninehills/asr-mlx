@@ -199,3 +199,39 @@ To make distribution effortless (`uv tool install` / `pip install`), we eliminat
 | Model Snapshot Resolver | `huggingface_hub` | Offline `~/.cache/huggingface/hub` lookup + stdlib `urllib` fallback | Tested in isolated 4-package venv |
 
 Final clean wheel installation footprint: **4 packages total** (`cohere-asr-mlx`, `mlx`, `mlx-metal`, `numpy`).
+
+---
+
+## 7. Extending the Unified Engine to Qwen3-ASR (`0.6B` & `1.7B`)
+
+We extended the same zero-bloat MLX runtime (`mlx` + `numpy` only) to support **[Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)** (18L Audio Tower + 28L Qwen3 LLM, 151,936 vocab) and **[Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)** (24L Audio Tower + 28L Qwen3 LLM, 151,936 vocab):
+- **Zero-Dep Frontend & Tokenizer**: GPU MLX Whisper 128-mel extractor (`qwen3_features.py`, `mean_abs < 1e-4` vs `Qwen3ASRFeatureExtractor`) and pure-Python GPT-2 byte-level BPE tokenizer + `<asr_text>` parser (`qwen3_tokenizer.py`, 100% prompt/decode parity).
+- **Exact BF16 Parity vs Official HF PyTorch MPS**:
+  - `Qwen3-ASR-0.6B` BF16: audio emb cosine `0.99959`, 233-token teacher-forced `mean_kl = 2.22e-4`, **`top-1 = 1.0000`**, `8/8` exact text match, `3.17x` faster inference and `63x` faster startup (`0.31 s` vs `19.51 s`).
+  - `Qwen3-ASR-1.7B` BF16: audio emb cosine `0.99936`, 176-token teacher-forced `mean_kl = 1.50e-4`, **`top-1 = 1.0000`**, `6/6` exact text match, `1.70x` faster inference and `58x` faster startup (`0.71 s` vs `41.20 s`).
+
+### Key Apple Silicon Optimization Findings for 28-Layer LLM Decoders
+
+1. **Monolithic 28-Layer `mx.compile` Regression on Quantized QMV (`+3.1x` fix)**: Unlike Cohere's shallow 4–8L decoder, wrapping Qwen3's 28-layer `mx.quantized_matmul` decoder + 56 KV cache tensors inside one `mx.compile` graph degraded `q4` throughput by `3.1x` (`28.1 ms/tok` vs `9.1 ms/tok` eager). Switching to fused `QKV` + `Gate-Up` eager Metal QMV (`-43%` dispatches) with targeted `@mx.compile` `_swiglu` / `_bias_gelu` boosted `0.6B q4` microbench decode from `33.0 → 163.4 tok/s` (`5.0x`).
+2. **Reusable KV Pool & Minimal `async_eval` Dependency (`+48%` win)**: Removing 56 redundant KV array descriptors from `mx.async_eval(queued_tok, *kv_k, *kv_v)` (since `queued_tok` already transitively evaluates every updated KV slice via SDPA) and reusing pre-allocated KV buffers cut single-utterance wall time from `327.6 ms → 221.7 ms` (`+48%`) with `0/8` determinism diff.
+3. **Why `q8-q5` (`Enc Q8 + Dec Q5`) Dominates Both Qwen3-ASR Sizes**:
+   - On M5, `bits=6` suffers a 3x bandwidth drop on Qwen3's 151,936-wide `lm_head` (`18.2 GB/s` vs `58–64 GB/s` for `q8`/`q4`), whereas `q8-q5` preserves full `bf16`/`q8` accuracy while cutting active RAM by `51%–55%` and matching `q4` speed on long-audio batched decoding.
+
+### Full 240-Utterance Bilingual Accuracy & Same-Load 4-Model Speed Comparison
+
+*(Accuracy measured on full 240 utterances; same-load speed measured back-to-back at constant `~76 GB/s` shared M5 bandwidth with Cohere anchors included for direct ratio comparison.)*
+
+| Model & Quant | Active RAM | Warm Load | 240-Utt EN WER | 240-Utt ZH CER | Same-Load B=1 RTFx | Same-Load Long EN / ZH (Auto-Batch) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cohere-nano` (`bf16`) | 0.89 GB | 0.33 s | 3.99% | 8.37% | **54.7x** *(135.2x idle)* | — *(401x / 361x idle)* |
+| `cohere-2.0` (`q8-q6`) | 2.23 GB | 0.41 s | **3.31%** | 5.95% | **24.3x** *(91.2x idle)* | 32.0x / 39.4x *(146x / 139x idle)* |
+| `cohere-2.0` (`q4`) | 1.28 GB | 0.28 s | 3.39% | 6.02% | 34.9x *(100.4x idle)* | — |
+| **`qwen3-asr-0.6b` (`q8-q5`)** | **0.92 GB** | **0.20 s** | **4.33%** | **6.35%** | **16.9x** *(29.7x at 86 GB/s)* | **32.0x / 46.3x** |
+| `qwen3-asr-0.6b` (`q8-q4`) | 0.85 GB | 0.19 s | 5.30% | 6.70% | 22.0x | 36.3x / 47.2x |
+| `qwen3-asr-0.6b` (`bf16`) | 1.88 GB | 0.38 s | 4.81% | 6.63% | 12.3x | — |
+| **`qwen3-asr-1.7b` (`q8-q5`)** | **2.14 GB** | **0.43 s** | 3.57% | **5.86%** | **6.8x** | **19.9x / 22.5x** |
+| **`qwen3-asr-1.7b` (`q8`)** | 2.79 GB | 0.49 s | **3.31%** | 5.95% | 5.0x | 17.0x / 18.8x |
+| `qwen3-asr-1.7b` (`q8-q4`) | 1.93 GB | 0.39 s | 3.57% | 6.15% | 7.0x | 19.4x / 20.3x |
+| `qwen3-asr-1.7b` (`bf16`) | 4.70 GB | 1.26 s | — | — | 5.3x | — |
+
+Based on this Pareto frontier, each of the 4 models exposes at most 2 curated `--preset` entries (`2.0`/`2.0-q4`, `nano`/`nano-q8`, `qwen3-asr-1.7b`/`qwen3-asr-1.7b-q8`, `qwen3-asr-0.6b`/`qwen3-asr-0.6b-bf16`), while `--model` + `--quant` remains available for arbitrary combinations.

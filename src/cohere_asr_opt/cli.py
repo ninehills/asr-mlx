@@ -1,4 +1,4 @@
-"""Unified single-command CLI for Cohere Transcribe 2.0 (nano & 2.0) on Apple Silicon."""
+"""Unified single-command CLI for Cohere Transcribe 2.0 & Qwen3-ASR on Apple Silicon (MLX)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import time
 from .alignment import SubtitleSegment, format_srt, format_vtt
 from .engine import CohereTranscribeEngine
 from .mlx_model import QUANT_MODES
-from .presets import PRESETS
+from .presets import MODELS, PRESETS
 
 
 def _serialize_segments(segments: list[SubtitleSegment]) -> list[dict]:
@@ -20,7 +20,7 @@ def _serialize_segments(segments: list[SubtitleSegment]) -> list[dict]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="cohere-asr",
-        description="Unified Apple MLX ASR engine for Cohere Transcribe 2.0 (nano & 2.0).",
+        description="Unified Apple MLX ASR engine for Cohere Transcribe 2.0 (nano & 2.0) and Qwen3-ASR (0.6B & 1.7B).",
     )
     p.add_argument(
         "audio",
@@ -29,25 +29,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--preset",
-        default="2.0",
-        help="Model preset (e.g. '2.0', '2.0-bf16', '2.0-q8', '2.0-q8-q4', '2.0-q4', 'nano', 'nano-q8') or local path (default: 2.0).",
+        default=None,
+        help="Curated (model, quant) preset (default: 2.0; see --list).",
+    )
+    p.add_argument(
+        "--model",
+        default=None,
+        help="Model name (cohere-2.0, cohere-nano, qwen3-asr-1.7b, qwen3-asr-0.6b) or local directory path.",
     )
     p.add_argument(
         "--quant",
         choices=list(QUANT_MODES.keys()),
         default=None,
-        help="Weight quantization mode: bf16, q8, q8-q6, q8-q4, or q4 (default: preset default).",
+        help="Weight quantization mode: bf16, q8, q8-q6, q6, q8-q4, or q4 (default: preset/model default).",
     )
     p.add_argument(
         "--language",
         default=None,
         help="Language code (e.g. en, zh, ja, fr...) or 'auto' / omitted for automatic detection.",
-    )
-    p.add_argument(
-        "--mode",
-        choices=["verbatim", "clean"],
-        default="verbatim",
-        help="Transcript style: 'verbatim' (keeps disfluencies) or 'clean' (default: verbatim).",
     )
     p.add_argument(
         "--format",
@@ -64,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--max-new-tokens", type=int, default=256, help="Max generated tokens per chunk.")
     p.add_argument("--stats", action="store_true", help="Print latency and RTFx stats to stderr.")
-    p.add_argument("--list-presets", action="store_true", help="List available model presets and exit.")
+    p.add_argument("--list", action="store_true", dest="list_models", help="List available models and presets and exit.")
     return p
 
 
@@ -72,15 +71,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.list_presets:
+    if args.list_models:
+        print("Models (--model):")
+        for name, spec in MODELS.items():
+            print(f"  {name:16s} -> {spec.repo_id:38s} [default quant: {spec.default_quant}] | {spec.description}")
+        print("\nBest Presets (--preset = model + quant):")
         for name, preset in PRESETS.items():
-            aliases = f" (aliases: {', '.join(preset.aliases)})" if preset.aliases else ""
-            print(f"{name:10s} -> {preset.repo_id} [{preset.quant_mode}] | {preset.description}{aliases}")
+            print(f"  {name:20s} -> model={preset.model:15s} quant={preset.quant_mode:5s} | {preset.description}")
         return 0
 
     if not args.audio:
         parser.print_help(sys.stderr)
         return 2
+
+    if args.preset is not None and args.model is not None:
+        parser.error("--preset and --model are mutually exclusive; use --preset or --model [--quant].")
 
     fmt = args.output_format
     if args.as_json:
@@ -94,7 +99,10 @@ def main(argv: list[str] | None = None) -> int:
     lang = None if (args.language is None or args.language.lower() == "auto") else args.language
 
     t_load = time.perf_counter()
-    engine = CohereTranscribeEngine(preset=args.preset, quant_mode=args.quant)
+    if args.model is not None:
+        engine = CohereTranscribeEngine(model=args.model, quant_mode=args.quant)
+    else:
+        engine = CohereTranscribeEngine(preset=args.preset or "2.0", quant_mode=args.quant)
     load_s = time.perf_counter() - t_load
 
     total_audio_s = 0.0
@@ -106,7 +114,6 @@ def main(argv: list[str] | None = None) -> int:
         res, dur_s = engine.transcribe_file(
             path,
             language=lang,
-            transcript_mode=args.mode,
             max_new_tokens=args.max_new_tokens,
             measure_stages=args.stats or fmt == "json",
             return_timestamps=want_timestamps,
@@ -124,7 +131,6 @@ def main(argv: list[str] | None = None) -> int:
                 "preset": engine.preset_name,
                 "quant": engine.quant_mode,
                 "language": lang or "auto",
-                "mode": args.mode,
                 "duration_s": round(dur_s, 3),
                 "total_ms": round(res.total_ms, 2),
                 "prep_ms": round(res.prep_ms, 2),

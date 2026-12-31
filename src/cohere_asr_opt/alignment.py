@@ -641,3 +641,209 @@ def format_vtt(segments: list[SubtitleSegment]) -> str:
 
 def format_timestamped_text(segments: list[SubtitleSegment]) -> str:
     return "\n".join(f"[{_fmt_short_time(seg.start)} -> {_fmt_short_time(seg.end)}] {seg.text}" for seg in segments)
+
+
+def _split_plain_sentences(text: str, no_space: bool, max_chars: int) -> list[str]:
+    """Split plain punctuated text into readable subtitle sentences without word-level timestamps."""
+    s = text.strip()
+    if not s:
+        return []
+
+    raw_sents: list[str] = []
+    if no_space:
+        buf: list[str] = []
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            buf.append(ch)
+            if ch in _HARD_SENT_END or (ch == "." and i + 2 < n and s[i : i + 3] == "..."):
+                if ch == "." and s[i : i + 3] == "...":
+                    buf.append("..")
+                    i += 2
+                while i + 1 < n and s[i + 1] in _CLOSING_TRAILERS:
+                    i += 1
+                    buf.append(s[i])
+                part = "".join(buf).strip()
+                if part:
+                    raw_sents.append(part)
+                buf.clear()
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            raw_sents.append(tail)
+    else:
+        words = s.split()
+        buf_w: list[str] = []
+        for w in words:
+            buf_w.append(w)
+            if _is_hard_sentence_end(w):
+                raw_sents.append(" ".join(buf_w))
+                buf_w.clear()
+        if buf_w:
+            raw_sents.append(" ".join(buf_w))
+
+    def _soft_split(sent: str) -> list[str]:
+        if len(sent) <= max_chars:
+            return [sent]
+        if no_space:
+            mid = len(sent) // 2
+            best_pos = -1
+            best_dist = 1_000_000
+            lo = max(3, len(sent) // 5)
+            hi = min(len(sent) - 3, len(sent) - lo)
+            for idx in range(lo, hi):
+                if sent[idx] in _SOFT_CLAUSE_END:
+                    d = abs((idx + 1) - mid)
+                    if d < best_dist:
+                        best_dist = d
+                        best_pos = idx + 1
+            cut = best_pos if best_pos > 0 else mid
+            return _soft_split(sent[:cut].strip()) + _soft_split(sent[cut:].strip())
+        words = sent.split()
+        if len(words) <= 2:
+            return [sent]
+        mid_c = len(sent) // 2
+        best_k = len(words) // 2
+        best_score = -1e9
+        acc = 0
+        for k in range(1, len(words)):
+            acc += len(words[k - 1]) + (1 if k > 1 else 0)
+            score = -abs(acc - mid_c) / max(1.0, float(mid_c))
+            if _is_soft_clause_end(words[k - 1]):
+                score += 2.0
+            if score > best_score:
+                best_score = score
+                best_k = k
+        return _soft_split(" ".join(words[:best_k])) + _soft_split(" ".join(words[best_k:]))
+
+    out: list[str] = []
+    for sent in raw_sents:
+        out.extend(p for p in _soft_split(sent) if p)
+    return out
+
+
+def align_text_by_energy_pauses(
+    *,
+    text: str,
+    waveform: np.ndarray,
+    language: str | None,
+    chunk_offset_s: float = 0.0,
+    sr: int = 16000,
+    max_segment_chars: int | None = None,
+) -> list[SubtitleSegment]:
+    """Align punctuated sentences to speech energy onset/offset and internal acoustic pauses.
+
+    Used for models without an internal CTC alignment head (e.g. Qwen3-ASR) so `--json`, `srt`, and `vtt`
+    produce accurate sentence-level subtitle timelines with zero extra models or dependencies.
+    """
+    from .segmenter import _DIGITAL_ZERO_FLOOR_DB, _FRAME_HOP_S, _FRAME_WIN_S, _SMOOTH_FRAMES, _frame_rms_db, _smooth_db, _to_mono_f32
+
+    clean = text.strip()
+    if not clean:
+        return []
+
+    wav = _to_mono_f32(waveform)
+    dur_s = wav.shape[0] / float(sr)
+    no_space = (language in _NO_SPACE_LANGS) or (language is None and is_cjk_script(clean))
+    eff_max_chars = max_segment_chars if max_segment_chars is not None else (28 if no_space else 84)
+    sents = _split_plain_sentences(clean, no_space, eff_max_chars)
+    if not sents:
+        return []
+
+    win = max(1, int(round(_FRAME_WIN_S * sr)))
+    hop = max(1, int(round(_FRAME_HOP_S * sr)))
+    hop_s = hop / float(sr)
+    smooth_db = _smooth_db(_frame_rms_db(wav, win=win, hop=hop), _SMOOTH_FRAMES)
+    n_frames = int(smooth_db.shape[0])
+
+    active_mask = smooth_db > _DIGITAL_ZERO_FLOOR_DB
+    if int(np.count_nonzero(active_mask)) >= max(10, n_frames // 20):
+        active_db = smooth_db[active_mask]
+        noise_db = float(np.percentile(active_db, 10))
+        speech_db = float(np.percentile(active_db, 85))
+    else:
+        noise_db = float(np.percentile(smooth_db, 10))
+        speech_db = float(np.percentile(smooth_db, 85))
+
+    snr = max(0.0, speech_db - noise_db)
+    thresh_db = min(speech_db - 12.0, noise_db + 0.30 * snr)
+    if snr > 3.0 and thresh_db < noise_db + 0.15 * snr:
+        thresh_db = noise_db + 0.15 * snr
+
+    is_speech = smooth_db > thresh_db
+    speech_idx = np.flatnonzero(is_speech)
+    if speech_idx.size > 0:
+        speech_start_s = max(0.0, int(speech_idx[0]) * hop_s)
+        speech_end_s = min(dur_s, (int(speech_idx[-1]) + 1) * hop_s + 0.5 * _FRAME_WIN_S)
+    else:
+        speech_start_s, speech_end_s = 0.0, dur_s
+
+    if len(sents) == 1:
+        st = round(chunk_offset_s + speech_start_s, 2)
+        ed = round(chunk_offset_s + max(speech_start_s, speech_end_s), 2)
+        return [SubtitleSegment(start=st, end=ed, text=sents[0])]
+
+    # Detect internal pauses >= 120ms inside [speech_start_s, speech_end_s]
+    is_pause = ~is_speech
+    padded = np.empty(n_frames + 2, dtype=np.int8)
+    padded[0] = 0
+    padded[1:-1] = is_pause
+    padded[-1] = 0
+    diffs = np.diff(padded)
+    p_starts = np.flatnonzero(diffs == 1)
+    p_ends = np.flatnonzero(diffs == -1)
+
+    pauses: list[tuple[float, float, float]] = []  # (start_s, end_s, dur_s)
+    for sf, ef in zip(p_starts.tolist(), p_ends.tolist()):
+        ps = sf * hop_s
+        pe = ef * hop_s
+        pd = pe - ps
+        if pd >= 0.12 and ps > speech_start_s + 0.15 and pe < speech_end_s - 0.15:
+            pauses.append((ps, pe, pd))
+
+    weights = [max(1.0, float(len(s))) for s in sents]
+    total_w = sum(weights)
+    span_s = max(0.05, speech_end_s - speech_start_s)
+
+    # Greedily snap each sentence boundary to the strongest nearby acoustic pause
+    starts_out: list[float] = [speech_start_s]
+    ends_out: list[float] = []
+    cum_w = 0.0
+    prev_t = speech_start_s
+    for idx in range(len(sents) - 1):
+        cum_w += weights[idx]
+        target_t = speech_start_s + span_s * (cum_w / total_w)
+        best_pause: tuple[float, float, float] | None = None
+        best_score = -1e9
+        search_rad = max(1.0, span_s * 0.22)
+        for ps, pe, pd in pauses:
+            mid = 0.5 * (ps + pe)
+            if ps <= prev_t + 0.15 or pe >= speech_end_s - 0.15:
+                continue
+            dist = abs(mid - target_t)
+            if dist <= search_rad:
+                score = min(pd, 0.8) * 3.0 - (dist / search_rad) * 2.0
+                if score > best_score:
+                    best_score = score
+                    best_pause = (ps, pe, pd)
+        if best_pause is not None:
+            ps, pe, _ = best_pause
+            ends_out.append(ps)
+            starts_out.append(pe)
+            prev_t = pe
+        else:
+            cut_t = max(prev_t + 0.05, min(speech_end_s - 0.05, target_t))
+            ends_out.append(cut_t)
+            starts_out.append(cut_t)
+            prev_t = cut_t
+    ends_out.append(speech_end_s)
+
+    out_segs: list[SubtitleSegment] = []
+    last_end = chunk_offset_s
+    for st_l, ed_l, sent_txt in zip(starts_out, ends_out, sents):
+        st = round(max(last_end, chunk_offset_s + st_l), 2)
+        ed = round(max(st, chunk_offset_s + ed_l), 2)
+        last_end = ed
+        out_segs.append(SubtitleSegment(start=st, end=ed, text=sent_txt))
+    return out_segs

@@ -2,7 +2,7 @@
 
 # `cohere-asr-mlx`
 
-**面向 Apple Silicon 的极简原生（MLX + Metal）Cohere Transcribe 2.0（`nano` 与 `2.0`）高速语音识别引擎**
+**面向 Apple Silicon 的极简原生（MLX + Metal）高速语音识别引擎：统一支持 Cohere Transcribe 2.0（`nano` / `2.0`）与 Qwen3-ASR（`0.6B` / `1.7B`）**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [技术评测报告](REPORT.md)
 
@@ -15,9 +15,11 @@
 
 ---
 
-`cohere-asr-mlx` 是一套专为 Apple Silicon 打造的统一、轻量级语音识别推理引擎与单一命令行工具（`cohere-asr`），同时支持 **[CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)**（456M）与 **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)**（2.1B）。
+`cohere-asr-mlx` 是一套专为 Apple Silicon 打造的统一、轻量级语音识别推理引擎与单一命令行工具（`cohere-asr`），同时原生支持 **4 个主流开源模型**：
+- **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)**（2.1B）与 **[CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)**（456M）
+- **[Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)**（2.0B）与 **[Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)**（0.78B）
 
-引擎直接基于 Apple MLX 与 5 个手写 Metal 融合计算核构建，**运行时彻底移除 PyTorch、Transformers、SciPy 与 FFmpeg 依赖**。在 Apple M5 上实现单并发 **135 倍实时**（`nano` BF16）、**91–101 倍实时**（`2.0` 量化），并在长音频下通过自动停顿切段与 GPU 并发批解码达到 **139–401 倍实时**。
+引擎直接基于 Apple MLX 与定制 Metal 内核构建，**运行时彻底移除 PyTorch、Transformers、SciPy 与 FFmpeg 依赖**。在 Apple M5 上实现 `nano` BF16 单并发 **135x 实时**、`2.0` 量化 **91x–100x 实时**、`Qwen3-ASR-0.6B`（`q8-q5`）**30x–47x 实时**，并在长音频下通过自动停顿切段与 GPU 并发批解码进一步提速 2–4 倍。
 
 <p align="center">
   <img src="assets/figures/pareto_frontier.png" alt="Apple M5 速度-精度帕累托前沿与中英双语识别表现" width="100%" />
@@ -26,7 +28,7 @@
 ## 核心特性
 
 - **极简双依赖分发**：运行时仅依赖 `mlx` 与 `numpy`（全新虚拟环境共 4 个包：`cohere-asr-mlx`、`mlx`、`mlx-metal`、`numpy`），无需安装 PyTorch、Transformers、Tokenizers 或 FFmpeg。
-- **一套引擎、单一命令、预设切换**：使用同一个 `cohere-asr` 命令与 `--preset` 参数，即可在 `nano`（456M）与 `2.0`（2.1B）的 BF16 / Q8 / Q8-Q6 / Q8-Q4 / Q4 配置间自由切换。
+- **一套引擎、单一命令、4 模型自由切换**：既可通过 `--preset` 直接加载每个模型经实测筛选的最多 2 个最佳 `(model, quant)` 预设，也可通过 `--model` + `--quant` 自由组合 `cohere-2.0`、`cohere-nano`、`qwen3-asr-1.7b`、`qwen3-asr-0.6b` 与任意量化档位。
 - **手写 Apple Metal 内核深度加速**：包含 5 个定制 Metal 内核（融合 FastConformer 下采样、分块 GLU+DWConv1d、批量 Cross-KV 归一化与融合 GPU Mel-STFT）及精简 2D 编译 GQA 解码器，`nano` BF16 实测达到 Apple M5 硬件理论光速上限（SOL）的 **73.3%**。
 - **无损级精度 `2.0` 混合精度量化**：默认 2.1B 预设 `--preset 2.0`（`q8-q6`）相比 HF MPS 基线提速 **2.14 倍**（**91.2x RTFx**，**779 tok/s**），显存占用从 4.4 GB 降至 **2.23 GB**，与 BF16 保持 **100.0% top-1 logit 一致**，并支持本地原子化量化缓存，热启动仅需 **0.10 秒**。
 - **长音频无感智能切段与自动并发**：直接传入任意格式音频（`.wav` / `.m4a` / `.mp3` / `.flac` / `.aac` / `.mp4`，通过系统自带 `afconvert` 与标准库 `wave` 解码）。`≤ 30s` 走零开销单句直通路径；`> 30s` 自动运行纯 NumPy 自适应底噪动态规划切段（只在真实句间停顿切分，**0 次切在句子中间**）并自动启用 GPU 并发批解码（**139x–401x RTFx**），对用户完全透明。
@@ -75,24 +77,28 @@ uv tool install .
 # 默认模式：Cohere Transcribe 2.0（2.1B Q8-Q6 甜点配置，91x 实时，2.2 GB 内存）
 cohere-asr recording.wav
 
-# 轻量极速模式：Cohere Transcribe 2.0 Nano（456M BF16，135x 实时）
-cohere-asr --preset nano meeting.m4a --stats
+# 切换至 Qwen3-ASR-1.7B（Q8-Q5 默认甜点：中文 CER 5.86% 全榜最低，2.14 GB 内存）
+cohere-asr --preset qwen3-asr-1.7b meeting.m4a --stats
 
-# 指定语种（en、zh、ja、fr 等），省略或传 auto 自动检测语种
-cohere-asr --language zh lecture.mp3 --stats
+# 切换至 Qwen3-ASR-0.6B（Q8-Q5 默认：0.92 GB 内存，长音频 46x 实时）或 BF16 原精度
+cohere-asr --preset qwen3-asr-0.6b lecture.mp3 --stats
+cohere-asr --preset qwen3-asr-0.6b-bf16 lecture.mp3
+
+# 或者显式拆分指定 --model 与 --quant
+cohere-asr --model qwen3-asr-1.7b --quant q8 recording.wav
+
+# 轻量极速模式：Cohere Transcribe 2.0 Nano（456M BF16，135x 实时）
+cohere-asr --preset nano clip.wav --stats
 
 # 结构化 JSONL 输出（默认自动包含带时间轴的拆句字幕 `segments`）
-cohere-asr --mode clean --json clip1.wav clip2.m4a
+cohere-asr --json clip1.wav clip2.m4a
 
-# 直接导出标准 SRT / WebVTT 字幕文件
+# 直接导出标准 SRT / WebVTT 字幕文件（Cohere 与 Qwen3-ASR 均原生支持）
 cohere-asr --format srt podcast.mp3 > podcast.srt
-cohere-asr --format vtt podcast.mp3 > podcast.vtt
+cohere-asr --preset qwen3-asr-1.7b --format vtt podcast.mp3 > podcast.vtt
 
-# 超长音频（播客、访谈、会议录音）：自动按句间停顿切段并自动 GPU 并发识别
-cohere-asr podcast_1hr.mp3 --stats
-
-# 查看所有可用预设与别名
-cohere-asr --list-presets
+# 查看所有支持的模型与精选最佳预设
+cohere-asr --list
 ```
 
 ### 参数说明
@@ -100,30 +106,32 @@ cohere-asr --list-presets
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `audio ...` | *(必填)* | 一个或多个音频文件路径（支持 `.wav`、`.m4a`、`.mp3`、`.flac`、`.aac`、`.mp4`）。 |
-| `--preset` | `2.0` | 模型预设名（`2.0`、`2.0-bf16`、`2.0-q8`、`2.0-q8-q4`、`2.0-q4`、`nano`、`nano-q8`）或本地模型目录路径。 |
-| `--quant` | *(随预设)* | 手动覆盖权重量化模式：`bf16`、`q8`、`q8-q6`、`q8-q4` 或 `q4`。 |
+| `--preset` | `2.0` | 精选 `(model, quant)` 最佳预设（每个模型最多 2 个，详见 `--list`）。 |
+| `--model` | *(随预设)* | 指定模型名（`cohere-2.0`、`cohere-nano`、`qwen3-asr-1.7b`、`qwen3-asr-0.6b`）或本地目录路径。 |
+| `--quant` | *(随预设/模型)* | 权重量化模式：`bf16`、`q8`、`q8-q6`、`q6`、`q8-q5`、`q8-q4` 或 `q4`。 |
 | `--language` | `auto` | 语言代码（如 `zh`、`en`、`ja`），省略或传 `auto` 时自动识别语种。 |
-| `--mode` | `verbatim` | 转写风格：`verbatim`（逐字原样保留）或 `clean`（清理口语停顿与重复）。 |
 | `--format` | `text` | 输出格式：`text`（纯文本）、`json`（含拆句时间轴 `segments`）、`srt` 或 `vtt`。 |
 | `--json` | `false` | `--format json` 快捷开关，按行输出结构化 JSON（默认含拆句字幕时间轴 `segments`）。 |
 | `--max-new-tokens` | `256` | 单段音频最大生成 token 数。 |
 | `--stats` | `false` | 在 `stderr` 打印模型加载耗时、推理耗时、实时倍数（RTFx）与切段数。 |
+| `--list` | `false` | 列出所有支持的模型与精选最佳预设。 |
 
 ---
 
-## 模型预设一览
+## 精选模型预设一览（每模型最多 2 个最佳配置）
 
-| 预设 | 基础模型 | 量化方案 | 运行显存 | 热加载 | 单句 RTFx | 英文 WER | 中文 CER | 适用场景 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **`2.0`** *(默认)* | `2.0` (2.1B) | **Q8-Q6**（编码器 Q8 + 解码器 Q6） | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **精度与速度最佳甜点**（`top-1 = 1.0`） |
-| `2.0-bf16` | `2.0` (2.1B) | BF16（无损） | 4.26 GB | 0.38 s | 55.2x | 3.27% | 5.86% | 与官方权重严格一致的基准精度 |
-| `2.0-q8` | `2.0` (2.1B) | Q8（编码器 Q8 + 解码器 Q8） | 2.27 GB | 0.10 s | 81.0x | **3.23%** | 5.93% | 保守高保真量化 |
-| `2.0-q8-q4` | `2.0` (2.1B) | Q8-Q4（编码器 Q8 + 解码器 Q4） | 2.20 GB | 0.10 s | **101.4x** | 3.35% | 6.06% | 2.1B 最高解码吞吐（1,024 tok/s） |
-| `2.0-q4` | `2.0` (2.1B) | Q4（编码器 Q4 + 解码器 Q4） | **1.28 GB** | **0.07 s** | 100.4x | 3.39% | 6.02% | 8 GB / 16 GB 内存 Mac 首选 |
-| `nano` | `2.0-nano` (456M) | BF16（无损） | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | 极致低延迟、轻量日常转写 |
-| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | 极低内存占用场景 |
+| 预设 (`--preset`) | 模型 (`--model`) | 量化 (`--quant`) | 运行显存 | 热加载 | 240 句英文 WER | 240 句中文 CER | 适用场景 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| **`2.0`** *(默认)* | `cohere-2.0` (2.1B) | `q8-q6` | 2.23 GB | 0.10 s | **3.31%** | 5.95% | **综合速度与双语精度默认首选**（空载 `91x`） |
+| `2.0-q4` | `cohere-2.0` (2.1B) | `q4` | 1.28 GB | 0.07 s | 3.39% | 6.02% | 8 GB / 16 GB 内存 Mac 紧凑极速版（空载 `100x`） |
+| `nano` | `cohere-nano` (456M) | `bf16` | 0.89 GB | 0.08 s | 3.99% | 8.37% | 极致低延迟、长音频超高速转写（空载 `135x` / `401x`） |
+| `nano-q8` | `cohere-nano` (456M) | `q8` | ~0.50 GB | 0.06 s | — | — | 极低内存占用场景 |
+| **`qwen3-asr-1.7b`** | `qwen3-asr-1.7b` (2.0B) | `q8-q5` | 2.14 GB | 0.43 s | 3.57% | **5.86%** | **全榜最低中文 CER**，长音频批解码提速 `3.3x` |
+| `qwen3-asr-1.7b-q8` | `qwen3-asr-1.7b` (2.0B) | `q8` | 2.79 GB | 0.49 s | **3.31%** | 5.95% | Qwen3-ASR 最高双语精度（与 Cohere 2.0 持平） |
+| **`qwen3-asr-0.6b`** | `qwen3-asr-0.6b` (0.78B) | `q8-q5` | **0.92 GB** | **0.20 s** | 4.33% | 6.35% | 轻量高中文精度甜点（`0.92 GB`，长音频 `46x` 实时） |
+| `qwen3-asr-0.6b-bf16` | `qwen3-asr-0.6b` (0.78B) | `bf16` | 1.88 GB | 0.38 s | 4.81% | 6.63% | 无损 BF16 原精度参考（与 HF MPS `top-1 = 1.000`） |
 
-> 量化模式会在首次加载时自动执行一次性权重量化，并原子化写入 `~/.cache/cohere-asr/quantized/` 缓存，后续启动仅需约 0.1 秒直接 mmap 加载。
+> 量化模式会在首次加载时自动执行一次性权重量化，并原子化写入 `~/.cache/cohere-asr/quantized/` 缓存，后续启动秒级 mmap 加载。除上述精选预设外，仍可通过 `--model <模型> --quant <量化>` 自由组合任意配置。
 
 ---
 
@@ -171,6 +179,13 @@ for seg in result.segments or []:
 | **`2.0` MLX `q8-q6`** *(默认预设)* | **3.31%** | **5.95%** | **1.0000** | 2.23 GB | **91.16x** | **779** | **2.14x** |
 | `2.0-q8-q4` MLX（`Enc Q8 + Dec Q4`） | 3.35% | 6.06% | 0.9971 | 2.20 GB | **101.40x** | **1,024** | **2.38x** |
 | `2.0-q4` MLX（`Enc Q4 + Dec Q4`） | 3.39% | 6.02% | 0.9928 | **1.28 GB** | 100.42x | 1,025 | 2.35x |
+| **`qwen3-asr-0.6b` MLX `q8-q5`** *(默认)* | 4.33% | 6.35% | — | **0.92 GB** | 29.69x* | 87* | **~9x 对比 HF MPS** |
+| `qwen3-asr-0.6b` MLX `bf16` | 4.81% | 6.63% | **1.0000** | 1.88 GB | 11.09x* | 31* | **3.17x** |
+| **`qwen3-asr-1.7b` MLX `q8-q5`** *(默认)* | 3.57% | **5.86%** | — | 2.14 GB | 20–23x (长音频)* | — | — |
+| `qwen3-asr-1.7b` MLX `q8` | **3.31%** | 5.95% | — | 2.79 GB | 17–19x (长音频)* | — | — |
+| `qwen3-asr-1.7b` MLX `bf16` | — | — | **1.0000** | 4.70 GB | 6.63x* | — | **1.70x** |
+
+*\*注：Cohere 基准测于纯空载 M5（`128.4 GB/s`）；Qwen3-ASR 速度测于桌面共享负载（`~76–86 GB/s`）。在相同负载同场实测（`76 GB/s`、163 s 中文长音频）下，`qwen3-asr-0.6b [q8-q5]` 达 `46.3x`，高于同场 `cohere-2.0 [q8-q6]` 的 `39.4x`。*
 
 ### 长音频智能切段与自动 GPU 并发批解码
 

@@ -1,4 +1,4 @@
-"""Unified native Apple MLX BF16/quantized inference engine for Cohere Transcribe 2.0 (nano & 2.0)."""
+"""Unified native Apple MLX inference engine supporting Cohere Transcribe 2.0 (nano & 2.0) and Qwen3-ASR (0.6B & 1.7B)."""
 
 from __future__ import annotations
 
@@ -16,13 +16,24 @@ from .alignment import (
     WordTimestamp,
     _AlignedUnit,
     align_chunk_words,
+    align_text_by_energy_pauses,
     is_cjk_script,
     segment_words_into_subtitles,
 )
 from .audio import load_audio_16k_mono
 from .features import NativeMelFeatureExtractor
 from .mlx_model import QUANT_MODES, CohereAsrV2MLXModel
-from .presets import ModelPreset, ensure_alignment_tokenizer_file, get_preset, resolve_model_dir
+from .presets import (
+    ModelPreset,
+    detect_model_family,
+    ensure_alignment_tokenizer_file,
+    get_preset,
+    make_preset_for_model,
+    resolve_model_dir,
+)
+from .qwen3_features import WhisperMelExtractor
+from .qwen3_mlx_model import Qwen3AsrMLXModel
+from .qwen3_tokenizer import Qwen3ASRTokenizer, parse_qwen3_asr_output
 from .segmenter import find_segment_boundaries
 from .tokenizer import AlignmentTokenizer, SimpleTokenizer
 
@@ -46,7 +57,7 @@ class TranscribeResult:
 
 
 class CohereTranscribeEngine:
-    """Unified single-concurrency MLX ASR engine for Cohere Transcribe 2.0 Nano & 2.0."""
+    """Unified Apple MLX ASR engine supporting Cohere Transcribe 2.0 and Qwen3-ASR model families."""
 
     backend_name: str = "mlx-bf16"
 
@@ -54,6 +65,7 @@ class CohereTranscribeEngine:
         self,
         model_path: str | Path | None = None,
         preset: str | ModelPreset | None = None,
+        model: str | None = None,
         device: str = "mlx",
         dtype: object = mx.bfloat16,
         feature_backend: str | None = None,
@@ -63,12 +75,27 @@ class CohereTranscribeEngine:
         quant_mode: str | None = None,
         download_source: str | None = None,
     ) -> None:
-        target = preset if preset is not None else (model_path if model_path is not None else DEFAULT_PRESET)
+        if preset is not None and model is not None:
+            raise ValueError("Specify either `preset` or `model`, not both.")
+        if model is not None:
+            p_path = Path(model).expanduser()
+            if p_path.is_dir() and (p_path / "config.json").exists():
+                target: str | ModelPreset = str(p_path)
+            else:
+                target = make_preset_for_model(model, quant_mode=quant_mode)
+        elif preset is not None:
+            target = preset
+        elif model_path is not None:
+            target = str(model_path)
+        else:
+            target = DEFAULT_PRESET
+
         root, resolved_preset = resolve_model_dir(target, source=download_source)
         self._root = root
         self._download_source = download_source
         self.preset: ModelPreset | None = resolved_preset
         self.preset_name: str = resolved_preset.name if resolved_preset is not None else root.name
+        self.model_family: str = resolved_preset.family if resolved_preset is not None else detect_model_family(root)
         self.model_path = str(root)
         self.device = device
         self.dtype = dtype
@@ -84,6 +111,35 @@ class CohereTranscribeEngine:
         self.quant_mode = eff_quant
         self.backend_name = f"mlx-{eff_quant}"
 
+        eff_cache_mb = (
+            cache_limit_mb
+            if cache_limit_mb is not None
+            else (resolved_preset.cache_limit_mb if resolved_preset is not None else 512)
+        )
+
+        if self.model_family == "qwen3_asr":
+            self._init_qwen3(root, resolved_preset, eff_cache_mb, init_kv_cache_len, eff_quant)
+        else:
+            self._init_cohere(
+                root,
+                resolved_preset,
+                feature_backend,
+                fft_workers,
+                eff_cache_mb,
+                init_kv_cache_len,
+                eff_quant,
+            )
+
+    def _init_cohere(
+        self,
+        root: Path,
+        resolved_preset: ModelPreset | None,
+        feature_backend: str | None,
+        fft_workers: int | None,
+        eff_cache_mb: int,
+        init_kv_cache_len: int | None,
+        eff_quant: str,
+    ) -> None:
         proc_cfg_path = root / "processor_config.json"
         self._proc_cfg = json.loads(proc_cfg_path.read_text(encoding="utf-8")) if proc_cfg_path.exists() else {}
 
@@ -104,11 +160,6 @@ class CohereTranscribeEngine:
         self._wb_min_dur_frames = int(self._proc_cfg.get("word_boundary_min_duration_frames", 6))
         self._hop_duration_s = self.feature_extractor.hop_length / float(self.feature_extractor.sampling_rate)
 
-        eff_cache_mb = (
-            cache_limit_mb
-            if cache_limit_mb is not None
-            else (resolved_preset.cache_limit_mb if resolved_preset is not None else 512)
-        )
         eff_init_kv = (
             init_kv_cache_len
             if init_kv_cache_len is not None
@@ -127,6 +178,30 @@ class CohereTranscribeEngine:
         )
         self._prompt_slots: dict = self._proc_cfg.get("prompt_slots", {})
         self._prompt_cache: dict[tuple[str | None, str], list[int]] = {}
+
+    def _init_qwen3(
+        self,
+        root: Path,
+        resolved_preset: ModelPreset | None,
+        eff_cache_mb: int,
+        init_kv_cache_len: int | None,
+        eff_quant: str,
+    ) -> None:
+        self._qwen_fe = WhisperMelExtractor()
+        self._fast_path_max_samples = int(round(30.0 * self._qwen_fe.sampling_rate))
+        self._qwen_tok = Qwen3ASRTokenizer(root)
+        eff_init_kv = (
+            init_kv_cache_len
+            if init_kv_cache_len is not None
+            else (resolved_preset.init_kv_cache_len if resolved_preset is not None else 256)
+        )
+        self._qwen_model = Qwen3AsrMLXModel(
+            self.model_path,
+            cache_limit_mb=eff_cache_mb,
+            init_kv_cache_len=eff_init_kv,
+            quant_mode=eff_quant,
+        )
+        self.model = self._qwen_model  # type: ignore[assignment]
 
     @classmethod
     def from_preset(cls, name: str = DEFAULT_PRESET, **kwargs) -> "CohereTranscribeEngine":
@@ -226,6 +301,180 @@ class CohereTranscribeEngine:
         token_ids = self.model.greedy_decode(prompt_ids, cross_kv, max_new_tokens=max_new_tokens)
         return token_ids, 0.0, 0.0, 0.0, None
 
+    def _transcribe_one_qwen3(
+        self,
+        waveform: np.ndarray,
+        language: str | None,
+        max_new_tokens: int,
+        measure_stages: bool,
+        return_timestamps: bool,
+        max_segment_chars: int | None,
+    ) -> TranscribeResult:
+        t0 = time.perf_counter()
+        prefix_ids, suffix_ids = self._qwen_tok.get_prompt_parts(language)
+        sr = self._qwen_fe.sampling_rate
+
+        if waveform.shape[0] <= self._fast_path_max_samples:
+            mel_ft, valid_frames = self._qwen_fe.extract(waveform)
+            if measure_stages:
+                mx.eval(mel_ft)
+                t_prep = time.perf_counter()
+                audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
+                input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
+                mx.eval(input_emb)
+                t_enc = time.perf_counter()
+                gen_ids = self._qwen_model.greedy_decode(input_emb, max_new_tokens=max_new_tokens)
+                self.synchronize()
+                t_dec = time.perf_counter()
+                prep_ms = (t_prep - t0) * 1e3
+                enc_ms = (t_enc - t_prep) * 1e3
+                dec_ms = (t_dec - t_enc) * 1e3
+            else:
+                audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
+                input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
+                mx.async_eval(input_emb)
+                gen_ids = self._qwen_model.greedy_decode(input_emb, max_new_tokens=max_new_tokens)
+                prep_ms = enc_ms = dec_ms = 0.0
+
+            raw_text = self._qwen_tok.decode(gen_ids, skip_special_tokens=False)
+            _, text = parse_qwen3_asr_output(raw_text)
+            segments: list[SubtitleSegment] | None = None
+            align_ms = 0.0
+            if return_timestamps:
+                ta0 = time.perf_counter()
+                segments = align_text_by_energy_pauses(
+                    text=text,
+                    waveform=waveform,
+                    language=language,
+                    chunk_offset_s=0.0,
+                    sr=sr,
+                    max_segment_chars=max_segment_chars,
+                )
+                align_ms = (time.perf_counter() - ta0) * 1e3
+
+            t_end = time.perf_counter()
+            return TranscribeResult(
+                text=text,
+                token_ids=gen_ids,
+                prompt_len=len(prefix_ids) + len(suffix_ids),
+                num_generated_tokens=len(gen_ids),
+                prep_ms=prep_ms,
+                enc_ms=enc_ms,
+                dec_ms=dec_ms,
+                total_ms=(t_end - t0) * 1e3,
+                num_chunks=1,
+                segments=segments,
+                align_ms=align_ms,
+            )
+
+        # Long audio: smart pause DP segmentation + concurrent batched GPU decoding
+        t_seg0 = time.perf_counter()
+        bounds = find_segment_boundaries(
+            waveform,
+            max_chunk_s=30.0,
+            target_chunk_s=22.0,
+            min_chunk_s=6.0,
+            sr=sr,
+        )
+        chunks = [waveform[s:e] for s, e in bounds]
+        n_chunks = len(chunks)
+        max_batch = 6 if self._qwen_model.dec_hidden >= 2048 else 8
+
+        indexed = list(enumerate(chunks))
+        if n_chunks > max_batch:
+            indexed.sort(key=lambda item: item[1].shape[0])
+
+        ordered_gen_ids: list[list[int]] = [[] for _ in range(n_chunks)]
+        prep_ms = (time.perf_counter() - t_seg0) * 1e3 if measure_stages else 0.0
+        enc_ms = dec_ms = align_ms = 0.0
+
+        for b_start in range(0, n_chunks, max_batch):
+            micro_batch = indexed[b_start : b_start + max_batch]
+            batch_embeds: list[mx.array] = []
+
+            if measure_stages:
+                for _, chunk in micro_batch:
+                    tp0 = time.perf_counter()
+                    mel_ft, valid_frames = self._qwen_fe.extract(chunk)
+                    mx.eval(mel_ft)
+                    tp1 = time.perf_counter()
+                    prep_ms += (tp1 - tp0) * 1e3
+
+                    audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
+                    input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
+                    mx.eval(input_emb)
+                    te1 = time.perf_counter()
+                    enc_ms += (te1 - tp1) * 1e3
+                    batch_embeds.append(input_emb)
+
+                td0 = time.perf_counter()
+                batch_ids = self._qwen_model.batch_greedy_decode(batch_embeds, max_new_tokens=max_new_tokens)
+                self.synchronize()
+                dec_ms += (time.perf_counter() - td0) * 1e3
+            else:
+                for _, chunk in micro_batch:
+                    mel_ft, valid_frames = self._qwen_fe.extract(chunk)
+                    audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
+                    input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
+                    mx.async_eval(input_emb)
+                    batch_embeds.append(input_emb)
+                batch_ids = self._qwen_model.batch_greedy_decode(batch_embeds, max_new_tokens=max_new_tokens)
+
+            for (orig_idx, _), gids in zip(micro_batch, batch_ids):
+                ordered_gen_ids[orig_idx] = gids
+
+        chunk_texts: list[str] = []
+        all_gen_ids: list[int] = []
+        for gids in ordered_gen_ids:
+            all_gen_ids.extend(gids)
+            raw_t = self._qwen_tok.decode(gids, skip_special_tokens=False)
+            _, ct = parse_qwen3_asr_output(raw_t)
+            chunk_texts.append(ct)
+
+        non_empty = [t for t in chunk_texts if t]
+        if not non_empty:
+            text = ""
+            use_nospace = language in _NO_SPACE_LANGS
+        else:
+            joined_ns = "".join(non_empty)
+            use_nospace = (language in _NO_SPACE_LANGS) or (language is None and is_cjk_script(joined_ns))
+            text = joined_ns if use_nospace else " ".join(non_empty)
+
+        segments = None
+        if return_timestamps:
+            ta0 = time.perf_counter()
+            all_segs: list[SubtitleSegment] = []
+            for (s_samp, e_samp), ct in zip(bounds, chunk_texts):
+                if not ct:
+                    continue
+                all_segs.extend(
+                    align_text_by_energy_pauses(
+                        text=ct,
+                        waveform=waveform[s_samp:e_samp],
+                        language=language if language is not None else ("zh" if use_nospace else "en"),
+                        chunk_offset_s=s_samp / float(sr),
+                        sr=sr,
+                        max_segment_chars=max_segment_chars,
+                    )
+                )
+            segments = all_segs
+            align_ms = (time.perf_counter() - ta0) * 1e3
+
+        t_end = time.perf_counter()
+        return TranscribeResult(
+            text=text,
+            token_ids=all_gen_ids,
+            prompt_len=len(prefix_ids) + len(suffix_ids),
+            num_generated_tokens=len(all_gen_ids),
+            prep_ms=prep_ms,
+            enc_ms=enc_ms,
+            dec_ms=dec_ms,
+            total_ms=(t_end - t0) * 1e3,
+            num_chunks=n_chunks,
+            segments=segments,
+            align_ms=align_ms,
+        )
+
     def transcribe_one(
         self,
         waveform: np.ndarray,
@@ -239,16 +488,23 @@ class CohereTranscribeEngine:
         max_segment_s: float = 8.0,
         pause_split_s: float = 0.7,
     ) -> TranscribeResult:
+        if self.model_family == "qwen3_asr":
+            return self._transcribe_one_qwen3(
+                waveform=waveform,
+                language=language,
+                max_new_tokens=max_new_tokens,
+                measure_stages=measure_stages,
+                return_timestamps=return_timestamps or word_timestamps,
+                max_segment_chars=max_segment_chars,
+            )
+
         t0 = time.perf_counter()
         prompt_ids = self._get_prompt_ids(language, transcript_mode)
         prompt_len = len(prompt_ids)
         need_align = return_timestamps or word_timestamps
         sr = self.feature_extractor.sampling_rate
 
-        if need_align:
-            align_tok = self._get_alignment_tokenizer()
-        else:
-            align_tok = None
+        align_tok = self._get_alignment_tokenizer() if need_align else None
 
         if waveform.shape[0] <= self._fast_path_max_samples:
             token_ids, prep_ms, enc_ms, dec_ms, align_pack = self._transcribe_chunk(
@@ -259,7 +515,7 @@ class CohereTranscribeEngine:
                 return_alignment=need_align,
             )
             pieces = self.tokenizer.decode_pieces(token_ids, skip_special_tokens=True) if need_align else None
-            text = ("".join(pieces).strip() if pieces is not None else self._decode_tokens(token_ids))
+            text = "".join(pieces).strip() if pieces is not None else self._decode_tokens(token_ids)
             segments: list[SubtitleSegment] | None = None
             align_ms = 0.0
             if need_align and align_pack is not None and align_tok is not None:
@@ -419,9 +675,7 @@ class CohereTranscribeEngine:
         if need_align and align_tok is not None:
             ta0 = time.perf_counter()
             all_units: list[_AlignedUnit] = []
-            for idx, ((s_samp, e_samp), ct, pcs, apack) in enumerate(
-                zip(bounds, chunk_texts, chunk_pieces, ordered_align)
-            ):
+            for (s_samp, e_samp), ct, pcs, apack in zip(bounds, chunk_texts, chunk_pieces, ordered_align):
                 if not ct:
                     continue
                 offset_s = s_samp / float(sr)
@@ -537,6 +791,15 @@ class CohereTranscribeEngine:
         transcript_mode: str = "verbatim",
     ) -> np.ndarray:
         """Compute teacher-forced next-token logits for positions [prompt_len-1 : len-1]."""
+        if self.model_family == "qwen3_asr":
+            prefix_ids, suffix_ids = self._qwen_tok.get_prompt_parts(language)
+            mel_ft, valid_frames = self._qwen_fe.extract(waveform)
+            audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
+            input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
+            logits = self._qwen_model.teacher_forced_logits(input_emb, full_token_ids[:-1])
+            mx.eval(logits)
+            return np.asarray(logits, dtype=np.float32)
+
         prompt_ids = self._get_prompt_ids(language, transcript_mode)
         prompt_len = len(prompt_ids)
         input_features, valid_len = self._extract_features(waveform)

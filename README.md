@@ -2,7 +2,7 @@
 
 # `cohere-asr-mlx`
 
-**Ultra-fast, zero-bloat Apple Silicon (MLX + Metal) speech recognition engine for Cohere Transcribe 2.0 (`nano` & `2.0`)**
+**Ultra-fast, zero-bloat Apple Silicon (MLX + Metal) speech recognition engine for Cohere Transcribe 2.0 (`nano` & `2.0`) and Qwen3-ASR (`0.6B` & `1.7B`)**
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Technical Report](REPORT.md)
 
@@ -15,9 +15,11 @@
 
 ---
 
-`cohere-asr-mlx` is a unified, native Apple Silicon inference engine and single-command CLI (`cohere-asr`) for both **[CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)** (456M) and **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)** (2.1B).
+`cohere-asr-mlx` is a unified, native Apple Silicon inference engine and single-command CLI (`cohere-asr`) supporting **four ASR models** across two model families:
+- **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)** (2.1B) & **[CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)** (456M)
+- **[Qwen/Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B)** (2.0B) & **[Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)** (0.78B)
 
-Built directly on Apple MLX and five custom Metal compute kernels—with **zero PyTorch, Transformers, SciPy, or FFmpeg runtime dependencies**—it delivers up to **135x real-time** (`nano` BF16), **91x–101x real-time** (`2.0` quantized), and **140x–400x real-time** on long-form audio via automatic sentence-boundary segmentation and batched GPU decoding.
+Built directly on Apple MLX and custom Metal kernels—with **zero PyTorch, Transformers, SciPy, or FFmpeg runtime dependencies**—it delivers up to **135x real-time** (`nano` BF16), **91x–100x real-time** (`2.0` quantized), **30x–47x real-time** (`Qwen3-ASR-0.6B` `q8-q5`), and **140x–400x real-time** on long-form audio via automatic sentence-boundary segmentation and batched GPU decoding.
 
 <p align="center">
   <img src="assets/figures/pareto_frontier.png" alt="Speed-Accuracy Pareto Frontier and Bilingual Recognition Fidelity on Apple M5" width="100%" />
@@ -26,7 +28,7 @@ Built directly on Apple MLX and five custom Metal compute kernels—with **zero 
 ## Highlights
 
 - **2 Runtime Dependencies Only**: Installs just `mlx` and `numpy` (4 packages total in a clean virtual environment: `cohere-asr-mlx`, `mlx`, `mlx-metal`, `numpy`). No PyTorch, Transformers, Torchaudio, Tokenizers, or FFmpeg required.
-- **One Engine, One CLI, Preset Switching**: Switch between `nano` (456M) and `2.0` (2.1B) across BF16 / Q8 / Q8-Q6 / Q8-Q4 / Q4 presets with a single `--preset` flag.
+- **One Engine, One CLI, 4 Models (`--preset` or `--model` + `--quant`)**: Switch across Cohere `2.0` / `nano` and Qwen3-ASR `1.7B` / `0.6B` with curated Pareto-optimal presets (at most 2 best presets per model via `--preset`), or freely combine any `--model` with `--quant {bf16,q8,q8-q6,q6,q8-q5,q8-q4,q4}`.
 - **Custom Apple Metal Acceleration**: 5 hand-tuned Metal kernels (fused FastConformer subsampler, tiled GLU+DWConv1d, batched cross-KV norm, and fused GPU Mel-STFT) + lean 2D compiled GQA decoder, reaching **73.3% of Apple M5's BF16 Speed-of-Light**.
 - **Lossless-Quality Quantized `2.0`**: Mixed-precision `q8-q6` (`--preset 2.0`, default for 2.1B) delivers **2.14x** speedup over HF MPS (**91.2x RTFx**, **779 tok/s**), cuts memory from 4.4 GB to **2.23 GB**, preserves **100.0% top-1 logit agreement** with BF16, and warm-loads from a local pre-quantized safetensors cache in **0.10 s**.
 - **Transparent Long-Audio Processing**: Pass any audio file (`.wav`, `.m4a`, `.mp3`, `.flac`, `.aac`, `.mp4` via native macOS `afconvert` / stdlib `wave`). Clips `≤ 30 s` take a zero-overhead single-utterance fast path; longer recordings are automatically split at clean inter-sentence pauses using adaptive-noise dynamic programming (0 mid-sentence cuts) and decoded concurrently on the GPU (**139x–401x RTFx**).
@@ -75,24 +77,28 @@ uv tool install .
 # Default: Cohere Transcribe 2.0 (2.1B Q8-Q6 sweet spot, 91x real-time, 2.2 GB RAM)
 cohere-asr recording.wav
 
+# Switch to Qwen3-ASR-1.7B (Q8-Q5 sweet spot: lowest ZH CER 5.86%, 2.14 GB RAM)
+cohere-asr --preset qwen3-asr-1.7b meeting.m4a --stats
+
+# Switch to Qwen3-ASR-0.6B (Q8-Q5 sweet spot: 0.92 GB RAM, 46x long-audio) or BF16 lossless
+cohere-asr --preset qwen3-asr-0.6b lecture.mp3 --stats
+cohere-asr --preset qwen3-asr-0.6b-bf16 lecture.mp3
+
+# Or specify --model and --quant independently
+cohere-asr --model qwen3-asr-1.7b --quant q8 recording.wav
+
 # Ultra-low-latency lightweight preset: Cohere Transcribe 2.0 Nano (456M BF16, 135x real-time)
-cohere-asr --preset nano meeting.m4a --stats
+cohere-asr --preset nano clip.wav --stats
 
-# Specify language (en, zh, ja, fr, ...) or omit / pass 'auto' for auto-detection
-cohere-asr --language zh lecture.mp3 --stats
+# Structured JSONL (includes sentence-level subtitle `segments` by default)
+cohere-asr --json clip1.wav clip2.m4a
 
-# Clean transcript + structured JSONL (includes sentence-level subtitle `segments` by default)
-cohere-asr --mode clean --json clip1.wav clip2.m4a
-
-# Export standard SRT / WebVTT subtitles directly
+# Export standard SRT / WebVTT subtitles directly (works for both Cohere & Qwen3-ASR)
 cohere-asr --format srt podcast.mp3 > podcast.srt
-cohere-asr --format vtt podcast.mp3 > podcast.vtt
+cohere-asr --preset qwen3-asr-1.7b --format vtt podcast.mp3 > podcast.vtt
 
-# Long audio (podcasts, interviews, meetings): auto-segments at pauses & auto-batches on GPU
-cohere-asr podcast_1hr.mp3 --stats
-
-# List all available model presets and aliases
-cohere-asr --list-presets
+# List all supported models and curated presets
+cohere-asr --list
 ```
 
 ### CLI Options
@@ -100,30 +106,32 @@ cohere-asr --list-presets
 | Flag | Default | Description |
 | --- | --- | --- |
 | `audio ...` | *(required)* | One or more audio files (`.wav`, `.m4a`, `.mp3`, `.flac`, `.aac`, `.mp4`). |
-| `--preset` | `2.0` | Preset name (`2.0`, `2.0-bf16`, `2.0-q8`, `2.0-q8-q4`, `2.0-q4`, `nano`, `nano-q8`) or local snapshot directory. |
-| `--quant` | *(preset)* | Override quantization mode: `bf16`, `q8`, `q8-q6`, `q8-q4`, or `q4`. |
+| `--preset` | `2.0` | Curated `(model, quant)` preset (up to 2 best presets per model; run `--list`). |
+| `--model` | *(via preset)* | Model name (`cohere-2.0`, `cohere-nano`, `qwen3-asr-1.7b`, `qwen3-asr-0.6b`) or local directory. |
+| `--quant` | *(preset/model)* | Weight quantization mode: `bf16`, `q8`, `q8-q6`, `q6`, `q8-q5`, `q8-q4`, or `q4`. |
 | `--language` | `auto` | ISO language code (`en`, `zh`, `ja`, etc.) or `auto` for automatic language detection. |
-| `--mode` | `verbatim` | Transcript style: `verbatim` (exact speech) or `clean` (disfluencies removed). |
 | `--format` | `text` | Output format: `text` (plain text), `json` (with sentence subtitle `segments`), `srt`, or `vtt`. |
 | `--json` | `false` | Shorthand for `--format json` (emits JSON Lines with sentence-level subtitle `segments`). |
 | `--max-new-tokens` | `256` | Maximum generated tokens per audio chunk. |
 | `--stats` | `false` | Print load time, wall time, RTFx, and chunk count summary to `stderr`. |
+| `--list` | `false` | List available models and curated presets and exit. |
 
 ---
 
-## Model Presets
+## Curated Model Presets (Up to 2 Best per Model)
 
-| Preset | Model | Quantization | Active RAM | Warm Load | Single-Utt RTFx | EN WER | ZH CER | Recommended Use |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **`2.0`** *(default)* | `2.0` (2.1B) | **Q8-Q6** (`Enc Q8 + Dec Q6`) | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **Best quality-speed sweet spot** (`top-1 = 1.0`) |
-| `2.0-bf16` | `2.0` (2.1B) | BF16 (lossless) | 4.26 GB | 0.38 s | 55.2x | 3.27% | 5.86% | Exact reference precision |
-| `2.0-q8` | `2.0` (2.1B) | Q8 (`Enc Q8 + Dec Q8`) | 2.27 GB | 0.10 s | 81.0x | **3.23%** | 5.93% | Conservative near-lossless quantization |
-| `2.0-q8-q4` | `2.0` (2.1B) | Q8-Q4 (`Enc Q8 + Dec Q4`) | 2.20 GB | 0.10 s | **101.4x** | 3.35% | 6.06% | Fastest 2.1B decoding (1,024 tok/s) |
-| `2.0-q4` | `2.0` (2.1B) | Q4 (`Enc Q4 + Dec Q4`) | **1.28 GB** | **0.07 s** | 100.4x | 3.39% | 6.02% | 8 GB / 16 GB Macs with tight RAM |
-| `nano` | `2.0-nano` (456M) | BF16 (lossless) | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | Ultra-low-latency short/long audio |
-| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | Minimal memory footprint |
+| Preset (`--preset`) | Model (`--model`) | Quant (`--quant`) | Active RAM | Warm Load | 240-Utt EN WER | 240-Utt ZH CER | Recommended Use |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| **`2.0`** *(default)* | `cohere-2.0` (2.1B) | `q8-q6` | 2.23 GB | 0.10 s | **3.31%** | 5.95% | **Overall bilingual speed + accuracy sweet spot** (`91x` idle) |
+| `2.0-q4` | `cohere-2.0` (2.1B) | `q4` | 1.28 GB | 0.07 s | 3.39% | 6.02% | Compact 2.1B for 8/16 GB Macs (`100x` idle) |
+| `nano` | `cohere-nano` (456M) | `bf16` | 0.89 GB | 0.08 s | 3.99% | 8.37% | Ultra-low-latency short/long audio (`135x` / `401x` idle) |
+| `nano-q8` | `cohere-nano` (456M) | `q8` | ~0.50 GB | 0.06 s | — | — | Minimal memory footprint |
+| **`qwen3-asr-1.7b`** | `qwen3-asr-1.7b` (2.0B) | `q8-q5` | 2.14 GB | 0.43 s | 3.57% | **5.86%** | **Best Chinese CER** across all 4 models (`22.5x` long-audio) |
+| `qwen3-asr-1.7b-q8` | `qwen3-asr-1.7b` (2.0B) | `q8` | 2.79 GB | 0.49 s | **3.31%** | 5.95% | Highest Qwen3-ASR bilingual accuracy (ties Cohere 2.0) |
+| **`qwen3-asr-0.6b`** | `qwen3-asr-0.6b` (0.78B) | `q8-q5` | **0.92 GB** | **0.20 s** | 4.33% | 6.35% | Compact high-ZH-accuracy model (`30x` B=1 / `46x` long) |
+| `qwen3-asr-0.6b-bf16` | `qwen3-asr-0.6b` (0.78B) | `bf16` | 1.88 GB | 0.38 s | 4.81% | 6.63% | Exact lossless BF16 reference (`top-1 = 1.000` vs HF MPS) |
 
-> Quantized weights are automatically quantized once on first use and cached atomically as safetensors under `~/.cache/cohere-asr/quantized/` for ~0.1 s subsequent startups.
+> Quantized weights are automatically quantized once on first use and cached atomically as safetensors under `~/.cache/cohere-asr/quantized/` for sub-second subsequent startups. You can also combine any `--model` with any `--quant` directly.
 
 ---
 
@@ -171,6 +179,13 @@ Evaluated on **240 duration-stratified utterances** from Google FLEURS (`120 en_
 | **`2.0` MLX `q8-q6`** *(default)* | **3.31%** | **5.95%** | **1.0000** | 2.23 GB | **91.16x** | **779** | **2.14x** |
 | `2.0-q8-q4` MLX (`Enc Q8 + Dec Q4`) | 3.35% | 6.06% | 0.9971 | 2.20 GB | **101.40x** | **1,024** | **2.38x** |
 | `2.0-q4` MLX (`Enc Q4 + Dec Q4`) | 3.39% | 6.02% | 0.9928 | **1.28 GB** | 100.42x | 1,025 | 2.35x |
+| **`qwen3-asr-0.6b` MLX `q8-q5`** *(default)* | 4.33% | 6.35% | — | **0.92 GB** | 29.69x* | 87* | **~9x vs HF MPS** |
+| `qwen3-asr-0.6b` MLX `bf16` | 4.81% | 6.63% | **1.0000** | 1.88 GB | 11.09x* | 31* | **3.17x** |
+| **`qwen3-asr-1.7b` MLX `q8-q5`** *(default)* | 3.57% | **5.86%** | — | 2.14 GB | 20–23x (long)* | — | — |
+| `qwen3-asr-1.7b` MLX `q8` | **3.31%** | 5.95% | — | 2.79 GB | 17–19x (long)* | — | — |
+| `qwen3-asr-1.7b` MLX `bf16` | — | — | **1.0000** | 4.70 GB | 6.63x* | — | **1.70x** |
+
+*\*Note: Cohere benchmarks were measured on an idle M5 (`128.4 GB/s`); Qwen3-ASR speeds were measured under shared desktop load (`~76–86 GB/s`). In an apples-to-apples same-load run (`76 GB/s`, 163 s ZH long audio), `qwen3-asr-0.6b [q8-q5]` achieved `46.3x` vs `cohere-2.0 [q8-q6]` `39.4x`.*
 
 ### Long-Audio Auto-Segmentation & Batched GPU Decoding
 

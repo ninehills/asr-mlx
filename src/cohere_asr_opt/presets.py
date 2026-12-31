@@ -1,21 +1,36 @@
-"""Model presets and zero-dependency multi-source (HF / ModelScope / hf-mirror) snapshot resolver."""
+"""Model registry, best-of-breed presets, and zero-dependency multi-source (HF / ModelScope / hf-mirror) resolver."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
-import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from .mlx_model import QUANT_MODES
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str
+    repo_id: str
+    family: str  # "cohere" | "qwen3_asr"
+    default_quant: str
+    description: str
+    sharded: bool = False
+    aliases: tuple[str, ...] = ()
+
 
 @dataclass(frozen=True)
 class ModelPreset:
     name: str
+    model: str
     repo_id: str
+    family: str
     description: str
     cache_limit_mb: int = 512
     init_kv_cache_len: int = 80
@@ -34,82 +49,138 @@ class SourceProbeResult:
     error: str | None = None
 
 
-PRESETS: dict[str, ModelPreset] = {
-    "nano": ModelPreset(
-        name="nano",
+MODELS: dict[str, ModelSpec] = {
+    "cohere-2.0": ModelSpec(
+        name="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        default_quant="q8-q6",
+        description="Cohere Transcribe 2.0 (2.1B FastConformer + GQA Decoder)",
+        sharded=False,
+        aliases=("2.0", "cohere-transcribe-2.0", "full", "2b", "large"),
+    ),
+    "cohere-nano": ModelSpec(
+        name="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
-        description="Cohere Transcribe 2.0 Nano (456M BF16: lossless default)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="bf16",
-        aliases=("2.0-nano", "cohere-transcribe-2.0-nano", "nano-bf16"),
+        family="cohere",
+        default_quant="bf16",
+        description="Cohere Transcribe 2.0 Nano (456M FastConformer + GQA Decoder)",
+        sharded=False,
+        aliases=("nano", "2.0-nano", "cohere-2.0-nano", "cohere-transcribe-2.0-nano"),
     ),
-    "nano-q8": ModelPreset(
-        name="nano-q8",
-        repo_id="CohereLabs/cohere-transcribe-2.0-nano",
-        description="Cohere Transcribe 2.0 Nano (456M Q8 quantized)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="q8",
-        aliases=("2.0-nano-q8",),
+    "qwen3-asr-1.7b": ModelSpec(
+        name="qwen3-asr-1.7b",
+        repo_id="Qwen/Qwen3-ASR-1.7B",
+        family="qwen3_asr",
+        default_quant="q8-q5",
+        description="Qwen3-ASR-1.7B (24L Audio Tower + 28L Qwen3 Decoder)",
+        sharded=True,
+        aliases=("qwen3-1.7b", "qwen-1.7b", "1.7b", "qwen/qwen3-asr-1.7b"),
     ),
-    "2.0": ModelPreset(
-        name="2.0",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        description="Cohere Transcribe 2.0 (2.1B Q8-Q6 sweet-spot default: lossless EN/ZH quality, ~91x RTFx, 2.2 GB)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="q8-q6",
-        aliases=("full", "2b", "large", "cohere-transcribe-2.0", "2.0-q8-q6"),
-    ),
-    "2.0-bf16": ModelPreset(
-        name="2.0-bf16",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        description="Cohere Transcribe 2.0 (2.1B BF16: exact lossless)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="bf16",
-        aliases=("full-bf16", "2b-bf16"),
-    ),
-    "2.0-q8": ModelPreset(
-        name="2.0-q8",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        description="Cohere Transcribe 2.0 (2.1B Q8: near-lossless, ~82x RTFx)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="q8",
-        aliases=("full-q8", "2b-q8"),
-    ),
-    "2.0-q8-q4": ModelPreset(
-        name="2.0-q8-q4",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        description="Cohere Transcribe 2.0 (2.1B Q8-Q4: fastest decoder, ~101x RTFx, 2.2 GB)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="q8-q4",
-        aliases=("full-q8-q4", "2b-q8-q4"),
-    ),
-    "2.0-q4": ModelPreset(
-        name="2.0-q4",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        description="Cohere Transcribe 2.0 (2.1B Q4: ultra-compact 1.28 GB RAM, ~100x RTFx)",
-        cache_limit_mb=512,
-        init_kv_cache_len=80,
-        default_max_new_tokens=256,
-        quant_mode="q4",
-        aliases=("full-q4", "2b-q4"),
+    "qwen3-asr-0.6b": ModelSpec(
+        name="qwen3-asr-0.6b",
+        repo_id="Qwen/Qwen3-ASR-0.6B",
+        family="qwen3_asr",
+        default_quant="q8-q5",
+        description="Qwen3-ASR-0.6B (18L Audio Tower + 28L Qwen3 Decoder)",
+        sharded=False,
+        aliases=("qwen3-0.6b", "qwen-0.6b", "0.6b", "qwen/qwen3-asr-0.6b"),
     ),
 }
 
-_CORE_FILES = ("config.json", "processor_config.json", "tokenizer.json", "model.safetensors")
+# Up to 2 Pareto-optimal presets per model
+PRESETS: dict[str, ModelPreset] = {
+    "2.0": ModelPreset(
+        name="2.0",
+        model="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        description="Cohere 2.0 (2.1B Q8-Q6 sweet spot: lossless EN/ZH quality, ~91x RTFx, 2.2 GB)",
+        quant_mode="q8-q6",
+        aliases=("cohere-2.0", "cohere-transcribe-2.0", "full", "2b", "large", "2.0-q8-q6"),
+    ),
+    "2.0-q4": ModelPreset(
+        name="2.0-q4",
+        model="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        description="Cohere 2.0 (2.1B Q4 compact/fast: 1.28 GB RAM, ~100x RTFx)",
+        quant_mode="q4",
+        aliases=("cohere-2.0-q4", "full-q4", "2b-q4"),
+    ),
+    "nano": ModelPreset(
+        name="nano",
+        model="cohere-nano",
+        repo_id="CohereLabs/cohere-transcribe-2.0-nano",
+        family="cohere",
+        description="Cohere 2.0 Nano (456M BF16 lossless: ~135x RTFx, 0.89 GB)",
+        quant_mode="bf16",
+        aliases=("cohere-nano", "2.0-nano", "cohere-transcribe-2.0-nano", "nano-bf16"),
+    ),
+    "nano-q8": ModelPreset(
+        name="nano-q8",
+        model="cohere-nano",
+        repo_id="CohereLabs/cohere-transcribe-2.0-nano",
+        family="cohere",
+        description="Cohere 2.0 Nano (456M Q8 ultra-light: ~0.50 GB RAM)",
+        quant_mode="q8",
+        aliases=("cohere-nano-q8", "2.0-nano-q8"),
+    ),
+    "qwen3-asr-1.7b": ModelPreset(
+        name="qwen3-asr-1.7b",
+        model="qwen3-asr-1.7b",
+        repo_id="Qwen/Qwen3-ASR-1.7B",
+        family="qwen3_asr",
+        description="Qwen3-ASR-1.7B (Q8-Q5 sweet spot: best ZH CER 5.86%, EN 3.57%, 2.14 GB)",
+        init_kv_cache_len=256,
+        quant_mode="q8-q5",
+        aliases=("qwen3-1.7b", "qwen3-asr-1.7b-q8-q5"),
+    ),
+    "qwen3-asr-1.7b-q8": ModelPreset(
+        name="qwen3-asr-1.7b-q8",
+        model="qwen3-asr-1.7b",
+        repo_id="Qwen/Qwen3-ASR-1.7B",
+        family="qwen3_asr",
+        description="Qwen3-ASR-1.7B (Q8 max accuracy: EN 3.31%, ZH 5.95%, 2.79 GB)",
+        init_kv_cache_len=256,
+        quant_mode="q8",
+        aliases=("qwen3-1.7b-q8",),
+    ),
+    "qwen3-asr-0.6b": ModelPreset(
+        name="qwen3-asr-0.6b",
+        model="qwen3-asr-0.6b",
+        repo_id="Qwen/Qwen3-ASR-0.6B",
+        family="qwen3_asr",
+        description="Qwen3-ASR-0.6B (Q8-Q5 sweet spot: EN 4.33%, ZH 6.35%, 0.92 GB)",
+        init_kv_cache_len=256,
+        quant_mode="q8-q5",
+        aliases=("qwen3-0.6b", "qwen3-asr-0.6b-q8-q5"),
+    ),
+    "qwen3-asr-0.6b-bf16": ModelPreset(
+        name="qwen3-asr-0.6b-bf16",
+        model="qwen3-asr-0.6b",
+        repo_id="Qwen/Qwen3-ASR-0.6B",
+        family="qwen3_asr",
+        description="Qwen3-ASR-0.6B (BF16 exact lossless: EN 4.81%, ZH 6.63%, 1.88 GB)",
+        init_kv_cache_len=256,
+        quant_mode="bf16",
+        aliases=("qwen3-0.6b-bf16",),
+    ),
+}
+
+_COHERE_CORE_FILES = ("config.json", "processor_config.json", "tokenizer.json", "model.safetensors")
 _ALIGNMENT_TOKENIZER_REL = "alignment_tokenizer/tokenizer.json"
-_ALL_DOWNLOAD_FILES = (*_CORE_FILES, _ALIGNMENT_TOKENIZER_REL)
+_COHERE_ALL_DOWNLOAD_FILES = (*_COHERE_CORE_FILES, _ALIGNMENT_TOKENIZER_REL)
+
+_QWEN_META_FILES = (
+    "config.json",
+    "preprocessor_config.json",
+    "generation_config.json",
+    "tokenizer_config.json",
+    "chat_template.json",
+    "vocab.json",
+    "merges.txt",
+)
 
 DOWNLOAD_SOURCES: tuple[str, ...] = ("huggingface", "modelscope", "hf-mirror")
 VALID_SOURCE_MODES: tuple[str, ...] = ("auto", *DOWNLOAD_SOURCES)
@@ -119,23 +190,100 @@ _PROBE_BYTES = 512 * 1024  # 512 KB range sample for realistic throughput probin
 _PROBE_TIMEOUT_S = 5.0
 _PROBE_CACHE: dict[str, list[SourceProbeResult]] = {}
 
-_ALIAS_MAP: dict[str, str] = {}
-for _k, _p in PRESETS.items():
-    _ALIAS_MAP[_k.lower()] = _k
-    for _a in _p.aliases:
-        _ALIAS_MAP[_a.lower()] = _k
+_MODEL_ALIAS_MAP: dict[str, str] = {}
+for _mk, _ms in MODELS.items():
+    _MODEL_ALIAS_MAP[_mk.lower()] = _mk
+    for _ma in _ms.aliases:
+        _MODEL_ALIAS_MAP[_ma.lower()] = _mk
+
+_PRESET_ALIAS_MAP: dict[str, str] = {}
+for _pk, _ps in PRESETS.items():
+    _PRESET_ALIAS_MAP[_pk.lower()] = _pk
+    for _pa in _ps.aliases:
+        _PRESET_ALIAS_MAP[_pa.lower()] = _pk
+
+
+def get_model_spec(name: str) -> ModelSpec:
+    key = _MODEL_ALIAS_MAP.get(name.strip().lower())
+    if key is None:
+        valid = ", ".join(MODELS.keys())
+        raise ValueError(f"Unknown model {name!r}. Valid models: {valid}")
+    return MODELS[key]
+
+
+def make_preset_for_model(model_name: str, quant_mode: str | None = None) -> ModelPreset:
+    spec = get_model_spec(model_name)
+    eff_q = quant_mode if quant_mode is not None else spec.default_quant
+    if eff_q not in QUANT_MODES:
+        valid = ", ".join(QUANT_MODES.keys())
+        raise ValueError(f"Unknown quant_mode {eff_q!r}. Valid modes: {valid}")
+    # Return canonical preset if (model, quant) matches one
+    for preset in PRESETS.values():
+        if preset.model == spec.name and preset.quant_mode == eff_q:
+            return preset
+    return ModelPreset(
+        name=f"{spec.name}-{eff_q}",
+        model=spec.name,
+        repo_id=spec.repo_id,
+        family=spec.family,
+        description=f"{spec.description} [{eff_q}]",
+        init_kv_cache_len=256 if spec.family == "qwen3_asr" else 80,
+        quant_mode=eff_q,
+    )
 
 
 def get_preset(name: str) -> ModelPreset:
-    key = _ALIAS_MAP.get(name.strip().lower())
-    if key is None:
-        valid = ", ".join(sorted(PRESETS.keys()))
-        raise ValueError(f"Unknown model preset {name!r}. Valid presets: {valid}")
-    return PRESETS[key]
+    low = name.strip().lower()
+    key = _PRESET_ALIAS_MAP.get(low)
+    if key is not None:
+        return PRESETS[key]
+
+    # Dynamic `<model>-<quant>` resolution (e.g. `2.0-bf16`, `qwen3-asr-1.7b-q8`)
+    for q in sorted(QUANT_MODES.keys(), key=len, reverse=True):
+        suffix = f"-{q}"
+        if low.endswith(suffix):
+            base = low[: -len(suffix)]
+            if base in _MODEL_ALIAS_MAP:
+                return make_preset_for_model(_MODEL_ALIAS_MAP[base], q)
+
+    valid = ", ".join(PRESETS.keys())
+    raise ValueError(f"Unknown model preset {name!r}. Valid presets: {valid}")
 
 
-def _has_core_files(directory: Path) -> bool:
-    return directory.is_dir() and all((directory / f).exists() for f in _CORE_FILES)
+def detect_model_family(directory: Path) -> str:
+    cfg_path = directory / "config.json"
+    if cfg_path.exists():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if cfg.get("model_type") == "qwen3_asr" or "thinker_config" in cfg:
+            return "qwen3_asr"
+    return "cohere"
+
+
+def _has_weights_files(directory: Path) -> bool:
+    if (directory / "model.safetensors").exists():
+        return True
+    idx_path = directory / "model.safetensors.index.json"
+    if idx_path.exists():
+        try:
+            idx = json.loads(idx_path.read_text(encoding="utf-8"))
+            shards = set(idx.get("weight_map", {}).values())
+            return bool(shards) and all((directory / s).exists() for s in shards)
+        except Exception:
+            return False
+    return False
+
+
+def _has_core_files(directory: Path, family: str | None = None) -> bool:
+    if not directory.is_dir() or not (directory / "config.json").exists():
+        return False
+    fam = family or detect_model_family(directory)
+    if fam == "qwen3_asr":
+        return (
+            (directory / "vocab.json").exists()
+            and (directory / "tokenizer_config.json").exists()
+            and _has_weights_files(directory)
+        )
+    return all((directory / f).exists() for f in _COHERE_CORE_FILES)
 
 
 def build_download_url(source: str, repo_id: str, filename: str) -> str:
@@ -228,7 +376,7 @@ def probe_download_sources(
     return results
 
 
-def _select_ordered_sources(repo_id: str, source: str | None) -> list[str]:
+def _select_ordered_sources(repo_id: str, source: str | None, probe_file: str = "model.safetensors") -> list[str]:
     eff = (source or os.environ.get("COHERE_DOWNLOAD_SOURCE") or "auto").strip()
     low = eff.lower()
 
@@ -241,14 +389,13 @@ def _select_ordered_sources(repo_id: str, source: str | None) -> list[str]:
         valid = ", ".join(VALID_SOURCE_MODES)
         raise ValueError(f"Unknown download source {eff!r}. Valid choices: {valid} or an https:// URL.")
 
-    # Respect explicit custom HF_ENDPOINT if set by the user
     custom_endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
     if custom_endpoint and custom_endpoint != "https://huggingface.co":
         return [custom_endpoint, *DOWNLOAD_SOURCES]
 
     cached = _PROBE_CACHE.get(repo_id)
     if cached is None:
-        cached = probe_download_sources(repo_id)
+        cached = probe_download_sources(repo_id, probe_file=probe_file)
         _PROBE_CACHE[repo_id] = cached
         parts = [
             f"{r.source}={r.eff_mbps:.2f}MB/s ({r.ttfb_ms:.0f}ms)"
@@ -285,7 +432,11 @@ def _download_single_file(source: str, repo_id: str, rel_path: str, out_path: Pa
         mode = "ab" if resumed else "wb"
         downloaded = existing_bytes if resumed else 0
         content_len = resp.headers.get("Content-Length")
-        total_bytes = (existing_bytes + int(content_len)) if (content_len and resumed) else (int(content_len) if content_len else 0)
+        total_bytes = (
+            (existing_bytes + int(content_len))
+            if (content_len and resumed)
+            else (int(content_len) if content_len else 0)
+        )
 
         last_log = t0
         with open(tmp_path, mode) as fp:
@@ -315,13 +466,14 @@ def _download_files_with_fallback(
     files: tuple[str, ...],
     *,
     source: str | None = None,
+    probe_file: str = "model.safetensors",
 ) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     missing = [f for f in files if not (dest_dir / f).exists()]
     if not missing:
         return dest_dir
 
-    ordered_sources = _select_ordered_sources(repo_id, source)
+    ordered_sources = _select_ordered_sources(repo_id, source, probe_file=probe_file)
     for rel_path in missing:
         out_path = dest_dir / rel_path
         last_err: Exception | None = None
@@ -386,25 +538,60 @@ def resolve_model_dir(
             return p, None
         preset = get_preset(preset_or_path)
 
+    fam = preset.family
     # 1. Fast offline lookup in local Hugging Face hub cache
     hub_dir = Path.home() / ".cache" / "huggingface" / "hub" / f"models--{preset.repo_id.replace('/', '--')}"
     refs_main = hub_dir / "refs" / "main"
     if refs_main.exists():
         rev = refs_main.read_text(encoding="utf-8").strip()
         snap = hub_dir / "snapshots" / rev
-        if _has_core_files(snap):
+        if _has_core_files(snap, fam):
             return snap, preset
     snaps_dir = hub_dir / "snapshots"
     if snaps_dir.exists():
         for snap in sorted(snaps_dir.iterdir(), reverse=True):
-            if _has_core_files(snap):
+            if _has_core_files(snap, fam):
                 return snap, preset
 
-    # 2. Check standalone cache directory (~/.cache/cohere-asr/models/<repo>)
+    # 2. Check local ModelScope cache if present
+    ms_dir = Path.home() / ".cache" / "modelscope" / "hub" / "models" / preset.repo_id
+    if _has_core_files(ms_dir, fam):
+        return ms_dir, preset
+
+    # 3. Check standalone cache directory (~/.cache/cohere-asr/models/<repo>)
     local_dir = Path.home() / ".cache" / "cohere-asr" / "models" / preset.repo_id.replace("/", "--")
-    if _has_core_files(local_dir):
+    if _has_core_files(local_dir, fam):
         return local_dir, preset
 
-    # 3. Download using built-in zero-dependency downloader with parallel speed probing & mirror fallback
-    _download_files_with_fallback(preset.repo_id, local_dir, _ALL_DOWNLOAD_FILES, source=source)
+    # 4. Download using built-in zero-dependency downloader with parallel speed probing & mirror fallback
+    if fam == "qwen3_asr":
+        spec = MODELS.get(preset.model)
+        if spec is not None and spec.sharded:
+            probe_f = "model-00001-of-00002.safetensors"
+            _download_files_with_fallback(
+                preset.repo_id,
+                local_dir,
+                (*_QWEN_META_FILES, "model.safetensors.index.json"),
+                source=source,
+                probe_file=probe_f,
+            )
+            idx = json.loads((local_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
+            shards = tuple(sorted(set(idx["weight_map"].values())))
+            _download_files_with_fallback(preset.repo_id, local_dir, shards, source=source, probe_file=shards[0])
+        else:
+            _download_files_with_fallback(
+                preset.repo_id,
+                local_dir,
+                (*_QWEN_META_FILES, "model.safetensors"),
+                source=source,
+                probe_file="model.safetensors",
+            )
+    else:
+        _download_files_with_fallback(
+            preset.repo_id,
+            local_dir,
+            _COHERE_ALL_DOWNLOAD_FILES,
+            source=source,
+            probe_file="model.safetensors",
+        )
     return local_dir, preset
