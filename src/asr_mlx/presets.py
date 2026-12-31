@@ -376,7 +376,12 @@ def probe_download_sources(
     return results
 
 
-def _select_ordered_sources(repo_id: str, source: str | None, probe_file: str = "model.safetensors") -> list[str]:
+def _select_ordered_sources(
+    repo_id: str,
+    source: str | None,
+    probe_file: str = "model.safetensors",
+    progress=None,
+) -> list[str]:
     eff = (source or os.environ.get("ASR_MLX_DOWNLOAD_SOURCE") or os.environ.get("COHERE_DOWNLOAD_SOURCE") or "auto").strip()
     low = eff.lower()
 
@@ -395,27 +400,32 @@ def _select_ordered_sources(repo_id: str, source: str | None, probe_file: str = 
 
     cached = _PROBE_CACHE.get(repo_id)
     if cached is None:
+        if progress is not None:
+            progress.on_probe_start(repo_id)
         cached = probe_download_sources(repo_id, probe_file=probe_file)
         _PROBE_CACHE[repo_id] = cached
         parts = [
-            f"{r.source}={r.eff_mbps:.2f}MB/s ({r.ttfb_ms:.0f}ms)"
+            f"{r.source}={r.eff_mbps:.1f}MB/s"
             if r.ok
-            else f"{r.source}=unavailable"
+            else f"{r.source}=n/a"
             for r in cached
         ]
         ok_sources = [r.source for r in cached if r.ok]
         chosen = ok_sources[0] if ok_sources else "huggingface"
-        print(
-            f"[download] Speed probe: {', '.join(parts)} -> using {chosen}",
-            file=sys.stderr,
-            flush=True,
-        )
+        if progress is not None:
+            progress.on_probe_done(chosen, parts)
+        else:
+            print(
+                f"[download] Speed probe: {', '.join(parts)} -> using {chosen}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     ordered = [r.source for r in cached if r.ok]
     return ordered if ordered else list(DOWNLOAD_SOURCES)
 
 
-def _download_single_file(source: str, repo_id: str, rel_path: str, out_path: Path) -> None:
+def _download_single_file(source: str, repo_id: str, rel_path: str, out_path: Path, progress=None) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.parent / f".{out_path.name}.part"
     existing_bytes = tmp_path.stat().st_size if tmp_path.exists() else 0
@@ -424,32 +434,42 @@ def _download_single_file(source: str, repo_id: str, rel_path: str, out_path: Pa
     extra_headers = {"Range": f"bytes={existing_bytes}-"} if existing_bytes > 0 else None
     req = urllib.request.Request(url, headers=_request_headers(source, extra_headers))
 
-    print(f"[download] {source}: {repo_id}/{rel_path} ...", file=sys.stderr, flush=True)
+    if progress is None:
+        print(f"[download] {source}: {repo_id}/{rel_path} ...", file=sys.stderr, flush=True)
     t0 = time.perf_counter()
     with urllib.request.urlopen(req, timeout=30.0) as resp:
         status = getattr(resp, "status", 200)
         resumed = existing_bytes > 0 and status == 206
         mode = "ab" if resumed else "wb"
         downloaded = existing_bytes if resumed else 0
+        base_bytes = existing_bytes if resumed else 0
         content_len = resp.headers.get("Content-Length")
         total_bytes = (
             (existing_bytes + int(content_len))
             if (content_len and resumed)
             else (int(content_len) if content_len else 0)
         )
+        if progress is not None:
+            progress.on_download_start(source, rel_path, total_bytes)
 
         last_log = t0
+        chunk_sz = 1024 * 1024 if progress is not None else 4 * 1024 * 1024
         with open(tmp_path, mode) as fp:
             while True:
-                chunk = resp.read(4 * 1024 * 1024)
+                chunk = resp.read(chunk_sz)
                 if not chunk:
                     break
                 fp.write(chunk)
                 downloaded += len(chunk)
                 now = time.perf_counter()
-                if total_bytes >= 16 * 1024 * 1024 and (now - last_log) >= 2.0:
+                if progress is not None:
+                    if (now - last_log) >= 0.08:
+                        speed = (downloaded - base_bytes) / 1048576.0 / max(now - t0, 1e-6)
+                        progress.on_download_progress(rel_path, downloaded, total_bytes, speed)
+                        last_log = now
+                elif total_bytes >= 16 * 1024 * 1024 and (now - last_log) >= 2.0:
                     pct = 100.0 * downloaded / total_bytes
-                    speed = (downloaded - (existing_bytes if resumed else 0)) / (1024.0 * 1024.0) / max(now - t0, 1e-6)
+                    speed = (downloaded - base_bytes) / 1048576.0 / max(now - t0, 1e-6)
                     print(
                         f"[download]   {rel_path}: {downloaded / 1048576:.1f}/{total_bytes / 1048576:.1f} MB ({pct:.0f}%, {speed:.1f} MB/s)",
                         file=sys.stderr,
@@ -458,6 +478,8 @@ def _download_single_file(source: str, repo_id: str, rel_path: str, out_path: Pa
                     last_log = now
 
     tmp_path.replace(out_path)
+    if progress is not None and downloaded >= 1024 * 1024:
+        progress.on_download_done(source, rel_path, downloaded, time.perf_counter() - t0)
 
 
 def _download_files_with_fallback(
@@ -467,28 +489,32 @@ def _download_files_with_fallback(
     *,
     source: str | None = None,
     probe_file: str = "model.safetensors",
+    progress=None,
 ) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     missing = [f for f in files if not (dest_dir / f).exists()]
     if not missing:
         return dest_dir
 
-    ordered_sources = _select_ordered_sources(repo_id, source, probe_file=probe_file)
+    ordered_sources = _select_ordered_sources(repo_id, source, probe_file=probe_file, progress=progress)
     for rel_path in missing:
         out_path = dest_dir / rel_path
         last_err: Exception | None = None
         for src in ordered_sources:
             try:
-                _download_single_file(src, repo_id, rel_path, out_path)
+                _download_single_file(src, repo_id, rel_path, out_path, progress=progress)
                 last_err = None
                 break
             except Exception as exc:
                 last_err = exc
-                print(
-                    f"[download] {src} failed for {rel_path} ({exc}); trying fallback source...",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                if progress is not None:
+                    progress.on_download_warn(src, rel_path, str(exc))
+                else:
+                    print(
+                        f"[download] {src} failed for {rel_path} ({exc}); trying fallback source...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
         if last_err is not None:
             raise RuntimeError(
                 f"Failed to download {repo_id}/{rel_path} from all sources ({', '.join(ordered_sources)}): {last_err}"
@@ -501,6 +527,7 @@ def ensure_alignment_tokenizer_file(
     preset: ModelPreset | None,
     *,
     source: str | None = None,
+    progress=None,
 ) -> Path:
     """Return path to `alignment_tokenizer/tokenizer.json`, downloading it on demand if missing."""
     local_in_root = model_root / _ALIGNMENT_TOKENIZER_REL
@@ -524,6 +551,7 @@ def ensure_alignment_tokenizer_file(
         fallback_dir,
         (_ALIGNMENT_TOKENIZER_REL,),
         source=source,
+        progress=progress,
     )
     return fallback_file
 
@@ -532,6 +560,7 @@ def resolve_model_dir(
     preset_or_path: str | ModelPreset,
     *,
     source: str | None = None,
+    progress=None,
 ) -> tuple[Path, ModelPreset | None]:
     """Resolve a preset name, ModelPreset, or local directory path to a local snapshot directory."""
     if isinstance(preset_or_path, ModelPreset):
@@ -582,10 +611,18 @@ def resolve_model_dir(
                 (*_QWEN_META_FILES, "model.safetensors.index.json"),
                 source=source,
                 probe_file=probe_f,
+                progress=progress,
             )
             idx = json.loads((local_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
             shards = tuple(sorted(set(idx["weight_map"].values())))
-            _download_files_with_fallback(preset.repo_id, local_dir, shards, source=source, probe_file=shards[0])
+            _download_files_with_fallback(
+                preset.repo_id,
+                local_dir,
+                shards,
+                source=source,
+                probe_file=shards[0],
+                progress=progress,
+            )
         else:
             _download_files_with_fallback(
                 preset.repo_id,
@@ -593,6 +630,7 @@ def resolve_model_dir(
                 (*_QWEN_META_FILES, "model.safetensors"),
                 source=source,
                 probe_file="model.safetensors",
+                progress=progress,
             )
     else:
         _download_files_with_fallback(
@@ -601,5 +639,6 @@ def resolve_model_dir(
             _COHERE_ALL_DOWNLOAD_FILES,
             source=source,
             probe_file="model.safetensors",
+            progress=progress,
         )
     return local_dir, preset

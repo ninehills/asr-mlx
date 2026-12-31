@@ -17,10 +17,12 @@ from .presets import (
     resolve_model_dir,
 )
 from .segmenter import find_segment_boundaries, segment_waveform
+from .tui import ProgressUI
 
 __all__ = [
     "AsrEngine",
     "CohereTranscribeEngine",
+    "ProgressUI",
     "TranscribeResult",
     "SubtitleSegment",
     "WordTimestamp",

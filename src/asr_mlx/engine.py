@@ -36,6 +36,7 @@ from .qwen3_mlx_model import Qwen3AsrMLXModel
 from .qwen3_tokenizer import Qwen3ASRTokenizer, parse_qwen3_asr_output
 from .segmenter import find_segment_boundaries
 from .tokenizer import AlignmentTokenizer, SimpleTokenizer
+from .tui import ProgressUI
 
 DEFAULT_PRESET = "nano"
 _NO_SPACE_LANGS = {"zh", "ja"}
@@ -74,7 +75,10 @@ class AsrEngine:
         init_kv_cache_len: int | None = None,
         quant_mode: str | None = None,
         download_source: str | None = None,
+        progress: ProgressUI | None = None,
     ) -> None:
+        t_init0 = time.perf_counter()
+        self._progress = progress
         if preset is not None and model is not None:
             raise ValueError("Specify either `preset` or `model`, not both.")
         if model is not None:
@@ -90,7 +94,11 @@ class AsrEngine:
         else:
             target = DEFAULT_PRESET
 
-        root, resolved_preset = resolve_model_dir(target, source=download_source)
+        load_label = target.name if isinstance(target, ModelPreset) else str(target)
+        if progress is not None:
+            progress.on_load_start(load_label)
+
+        root, resolved_preset = resolve_model_dir(target, source=download_source, progress=progress)
         self._root = root
         self._download_source = download_source
         self.preset: ModelPreset | None = resolved_preset
@@ -111,6 +119,9 @@ class AsrEngine:
         self.quant_mode = eff_quant
         self.backend_name = f"mlx-{eff_quant}"
 
+        if progress is not None:
+            progress.on_load_start(f"{self.preset_name} [{self.quant_mode}]")
+
         eff_cache_mb = (
             cache_limit_mb
             if cache_limit_mb is not None
@@ -129,6 +140,11 @@ class AsrEngine:
                 init_kv_cache_len,
                 eff_quant,
             )
+
+        if progress is not None:
+            load_s = time.perf_counter() - t_init0
+            active_gb = mx.get_active_memory() / 1e9
+            progress.on_load_done(self.preset_name, self.quant_mode, load_s, active_gb)
 
     def _init_cohere(
         self,
@@ -170,6 +186,7 @@ class AsrEngine:
             cache_limit_mb=eff_cache_mb,
             init_kv_cache_len=eff_init_kv,
             quant_mode=eff_quant,
+            on_quantize=self._progress.on_quantize_start if self._progress is not None else None,
         )
 
         self._prompt_template: list[str] = self._proc_cfg.get(
@@ -200,6 +217,7 @@ class AsrEngine:
             cache_limit_mb=eff_cache_mb,
             init_kv_cache_len=eff_init_kv,
             quant_mode=eff_quant,
+            on_quantize=self._progress.on_quantize_start if self._progress is not None else None,
         )
         self.model = self._qwen_model  # type: ignore[assignment]
 
@@ -212,7 +230,9 @@ class AsrEngine:
 
     def _get_alignment_tokenizer(self) -> AlignmentTokenizer:
         if self._align_tokenizer is None:
-            tok_path = ensure_alignment_tokenizer_file(self._root, self.preset, source=self._download_source)
+            tok_path = ensure_alignment_tokenizer_file(
+                self._root, self.preset, source=self._download_source, progress=self._progress
+            )
             self._align_tokenizer = AlignmentTokenizer(tok_path)
         return self._align_tokenizer
 
@@ -249,14 +269,19 @@ class AsrEngine:
         max_new_tokens: int,
         measure_stages: bool,
         return_alignment: bool = False,
+        progress: ProgressUI | None = None,
     ) -> tuple[list[int], float, float, float, tuple[np.ndarray, np.ndarray, int] | None]:
         t0 = time.perf_counter()
+        if progress is not None:
+            progress.on_infer_stage("extracting features…", ratio=0.05, reset_timer=True)
         input_features, valid_len = self._extract_features(chunk)
 
         if measure_stages:
             if self.feature_extractor.backend == "mlx":
                 mx.eval(input_features)
             t_prep = time.perf_counter()
+            if progress is not None:
+                progress.on_infer_stage("encoding audio…", ratio=0.18)
             if return_alignment:
                 cross_kv, ts_logits, wb_logits = self.model.encode(
                     input_features, valid_len=valid_len, return_alignment=True
@@ -272,7 +297,19 @@ class AsrEngine:
                 mx.eval(*[arr for kv in cross_kv for arr in kv])
                 align_pack = None
             t_enc = time.perf_counter()
-            token_ids = self.model.greedy_decode(prompt_ids, cross_kv, max_new_tokens=max_new_tokens)
+            on_step = None
+            if progress is not None:
+                est_toks = max(12.0, (chunk.shape[0] / float(self.feature_extractor.sampling_rate)) * 3.2)
+
+                def _on_step(toks: int, _alive: int) -> None:
+                    dt = max(time.perf_counter() - t_enc, 1e-6)
+                    r = min(0.92, 0.25 + 0.67 * min(1.0, toks / est_toks))
+                    progress.on_infer_stage(f"decoding · {toks} tok · {toks / dt:.0f} tok/s", ratio=r)
+
+                on_step = _on_step
+            token_ids = self.model.greedy_decode(
+                prompt_ids, cross_kv, max_new_tokens=max_new_tokens, on_step=on_step
+            )
             self.synchronize()
             t_dec = time.perf_counter()
             return (
@@ -309,21 +346,44 @@ class AsrEngine:
         measure_stages: bool,
         return_timestamps: bool,
         max_segment_chars: int | None,
+        progress: ProgressUI | None = None,
+        file_label: str = "",
     ) -> TranscribeResult:
         t0 = time.perf_counter()
         prefix_ids, suffix_ids = self._qwen_tok.get_prompt_parts(language)
         sr = self._qwen_fe.sampling_rate
+        dur_s = waveform.shape[0] / float(sr)
+        if progress is not None:
+            measure_stages = True
 
         if waveform.shape[0] <= self._fast_path_max_samples:
+            if progress is not None:
+                if file_label:
+                    progress.on_audio_decoded(file_label, dur_s, 1, 1)
+                progress.on_infer_stage("extracting mel…", ratio=0.05, reset_timer=True)
             mel_ft, valid_frames = self._qwen_fe.extract(waveform)
             if measure_stages:
                 mx.eval(mel_ft)
                 t_prep = time.perf_counter()
+                if progress is not None:
+                    progress.on_infer_stage("encoding audio…", ratio=0.18)
                 audio_emb = self._qwen_model.encode_audio(mel_ft, valid_frames)
                 input_emb = self._qwen_model.build_input_embeds(prefix_ids, audio_emb, suffix_ids)
                 mx.eval(input_emb)
                 t_enc = time.perf_counter()
-                gen_ids = self._qwen_model.greedy_decode(input_emb, max_new_tokens=max_new_tokens)
+                on_step = None
+                if progress is not None:
+                    est_toks = max(12.0, dur_s * 3.0)
+
+                    def _on_step(toks: int, _alive: int) -> None:
+                        dt = max(time.perf_counter() - t_enc, 1e-6)
+                        r = min(0.92, 0.25 + 0.67 * min(1.0, toks / est_toks))
+                        progress.on_infer_stage(f"decoding · {toks} tok · {toks / dt:.0f} tok/s", ratio=r)
+
+                    on_step = _on_step
+                gen_ids = self._qwen_model.greedy_decode(
+                    input_emb, max_new_tokens=max_new_tokens, on_step=on_step
+                )
                 self.synchronize()
                 t_dec = time.perf_counter()
                 prep_ms = (t_prep - t0) * 1e3
@@ -341,6 +401,8 @@ class AsrEngine:
             segments: list[SubtitleSegment] | None = None
             align_ms = 0.0
             if return_timestamps:
+                if progress is not None:
+                    progress.on_infer_stage("aligning subtitles…", ratio=0.96)
                 ta0 = time.perf_counter()
                 segments = align_text_by_energy_pauses(
                     text=text,
@@ -395,11 +457,24 @@ class AsrEngine:
             micro_batches.append(indexed[cursor : cursor + sz])
             cursor += sz
 
+        if progress is not None and file_label:
+            progress.on_audio_decoded(file_label, dur_s, n_chunks, n_batches)
+
         ordered_gen_ids: list[list[int]] = [[] for _ in range(n_chunks)]
         prep_ms = (time.perf_counter() - t_seg0) * 1e3 if measure_stages else 0.0
         enc_ms = dec_ms = align_ms = 0.0
+        done_chunks = 0
+        done_tokens = 0
+        t_infer_start = time.perf_counter()
 
-        for micro_batch in micro_batches:
+        for b_idx, micro_batch in enumerate(micro_batches):
+            b_len = len(micro_batch)
+            if progress is not None:
+                progress.on_infer_stage(
+                    f"batch {b_idx + 1}/{n_batches} · encoding {b_len} chunks ({done_chunks}/{n_chunks})…",
+                    ratio=done_chunks / max(1, n_chunks),
+                    reset_timer=(b_idx == 0),
+                )
             if measure_stages:
                 tp0 = time.perf_counter()
                 mels_vf = [self._qwen_fe.extract(chunk) for _, chunk in micro_batch]
@@ -416,7 +491,32 @@ class AsrEngine:
                 enc_ms += (te1 - tp1) * 1e3
 
                 td0 = time.perf_counter()
-                batch_ids = self._qwen_model.batch_greedy_decode(batch_embeds, max_new_tokens=max_new_tokens)
+                on_step = None
+                if progress is not None:
+                    b_audio_s = sum(c.shape[0] for _, c in micro_batch) / float(sr)
+                    est_b_toks = max(20.0, b_audio_s * 2.8)
+                    base_r = (done_chunks + 0.15 * b_len) / max(1, n_chunks)
+                    span_r = (0.85 * b_len) / max(1, n_chunks)
+                    progress.on_infer_stage(
+                        f"batch {b_idx + 1}/{n_batches} · prefill {b_len} chunks…",
+                        ratio=base_r,
+                    )
+
+                    def _on_bstep(btoks: int, alive: int) -> None:
+                        tot_t = done_tokens + btoks
+                        dt = max(time.perf_counter() - t_infer_start, 1e-6)
+                        sub = min(0.95, btoks / est_b_toks)
+                        r = min(0.96, base_r + span_r * sub)
+                        b_tag = f"b{b_idx + 1}/{n_batches} · " if n_batches > 1 else ""
+                        progress.on_infer_stage(
+                            f"{b_tag}{alive}/{b_len} active · {tot_t} tok · {tot_t / dt:.0f} tok/s",
+                            ratio=r,
+                        )
+
+                    on_step = _on_bstep
+                batch_ids = self._qwen_model.batch_greedy_decode(
+                    batch_embeds, max_new_tokens=max_new_tokens, on_step=on_step
+                )
                 self.synchronize()
                 dec_ms += (time.perf_counter() - td0) * 1e3
             else:
@@ -430,6 +530,8 @@ class AsrEngine:
 
             for (orig_idx, _), gids in zip(micro_batch, batch_ids):
                 ordered_gen_ids[orig_idx] = gids
+                done_tokens += len(gids)
+            done_chunks += b_len
 
         chunk_texts: list[str] = []
         all_gen_ids: list[int] = []
@@ -450,6 +552,8 @@ class AsrEngine:
 
         segments = None
         if return_timestamps:
+            if progress is not None:
+                progress.on_infer_stage("aligning subtitles…", ratio=0.97)
             ta0 = time.perf_counter()
             all_segs: list[SubtitleSegment] = []
             for (s_samp, e_samp), ct in zip(bounds, chunk_texts):
@@ -495,7 +599,10 @@ class AsrEngine:
         max_segment_chars: int | None = None,
         max_segment_s: float = 8.0,
         pause_split_s: float = 0.7,
+        progress: ProgressUI | None = None,
+        file_label: str = "",
     ) -> TranscribeResult:
+        eff_prog = progress if progress is not None else self._progress
         if self.model_family == "qwen3_asr":
             return self._transcribe_one_qwen3(
                 waveform=waveform,
@@ -504,29 +611,39 @@ class AsrEngine:
                 measure_stages=measure_stages,
                 return_timestamps=return_timestamps or word_timestamps,
                 max_segment_chars=max_segment_chars,
+                progress=eff_prog,
+                file_label=file_label,
             )
 
         t0 = time.perf_counter()
+        if eff_prog is not None:
+            measure_stages = True
         prompt_ids = self._get_prompt_ids(language, transcript_mode)
         prompt_len = len(prompt_ids)
         need_align = return_timestamps or word_timestamps
         sr = self.feature_extractor.sampling_rate
+        dur_s = waveform.shape[0] / float(sr)
 
         align_tok = self._get_alignment_tokenizer() if need_align else None
 
         if waveform.shape[0] <= self._fast_path_max_samples:
+            if eff_prog is not None and file_label:
+                eff_prog.on_audio_decoded(file_label, dur_s, 1, 1)
             token_ids, prep_ms, enc_ms, dec_ms, align_pack = self._transcribe_chunk(
                 waveform,
                 prompt_ids,
                 max_new_tokens,
                 measure_stages,
                 return_alignment=need_align,
+                progress=eff_prog,
             )
             pieces = self.tokenizer.decode_pieces(token_ids, skip_special_tokens=True) if need_align else None
             text = "".join(pieces).strip() if pieces is not None else self._decode_tokens(token_ids)
             segments: list[SubtitleSegment] | None = None
             align_ms = 0.0
             if need_align and align_pack is not None and align_tok is not None:
+                if eff_prog is not None:
+                    eff_prog.on_infer_stage("aligning subtitles…", ratio=0.96)
                 ta0 = time.perf_counter()
                 ts_np, wb_np, valid_len = align_pack
                 units, no_space = align_chunk_words(
@@ -585,14 +702,29 @@ class AsrEngine:
         if n_chunks > max_batch:
             indexed.sort(key=lambda item: item[1].shape[0])
 
+        n_batches = (n_chunks + max_batch - 1) // max_batch
+        if eff_prog is not None and file_label:
+            eff_prog.on_audio_decoded(file_label, dur_s, n_chunks, n_batches)
+
         ordered_token_ids: list[list[int]] = [[] for _ in range(n_chunks)]
         ordered_align: list[tuple[np.ndarray, np.ndarray, int] | None] = [None] * n_chunks
         prep_ms = (time.perf_counter() - t_seg0) * 1e3 if measure_stages else 0.0
         enc_ms = dec_ms = align_ms = 0.0
+        done_chunks = 0
+        done_tokens = 0
+        t_infer_start = time.perf_counter()
 
-        for b_start in range(0, n_chunks, max_batch):
+        for b_idx, b_start in enumerate(range(0, n_chunks, max_batch)):
             micro_batch = indexed[b_start : b_start + max_batch]
+            b_len = len(micro_batch)
             batch_cross_kv: list[list[tuple[mx.array, mx.array]]] = []
+
+            if eff_prog is not None:
+                eff_prog.on_infer_stage(
+                    f"batch {b_idx + 1}/{n_batches} · encoding {b_len} chunks ({done_chunks}/{n_chunks})…",
+                    ratio=done_chunks / max(1, n_chunks),
+                    reset_timer=(b_idx == 0),
+                )
 
             if measure_stages:
                 for orig_idx, chunk in micro_batch:
@@ -621,8 +753,27 @@ class AsrEngine:
                     batch_cross_kv.append(ckv)
 
                 td0 = time.perf_counter()
+                on_step = None
+                if eff_prog is not None:
+                    b_audio_s = sum(c.shape[0] for _, c in micro_batch) / float(sr)
+                    est_b_toks = max(20.0, b_audio_s * 3.8)
+                    base_r = (done_chunks + 0.35 * b_len) / max(1, n_chunks)
+                    span_r = (0.65 * b_len) / max(1, n_chunks)
+
+                    def _on_cbstep(btoks: int, alive: int) -> None:
+                        tot_t = done_tokens + btoks
+                        dt = max(time.perf_counter() - t_infer_start, 1e-6)
+                        sub = min(0.95, btoks / est_b_toks)
+                        r = min(0.96, base_r + span_r * sub)
+                        b_tag = f"b{b_idx + 1}/{n_batches} · " if n_batches > 1 else ""
+                        eff_prog.on_infer_stage(
+                            f"{b_tag}{alive}/{b_len} active · {tot_t} tok · {tot_t / dt:.0f} tok/s",
+                            ratio=r,
+                        )
+
+                    on_step = _on_cbstep
                 batch_tids = self.model.batch_greedy_decode(
-                    prompt_ids, batch_cross_kv, max_new_tokens=max_new_tokens
+                    prompt_ids, batch_cross_kv, max_new_tokens=max_new_tokens, on_step=on_step
                 )
                 self.synchronize()
                 dec_ms += (time.perf_counter() - td0) * 1e3
@@ -653,6 +804,8 @@ class AsrEngine:
 
             for (orig_idx, _), tids in zip(micro_batch, batch_tids):
                 ordered_token_ids[orig_idx] = tids
+                done_tokens += max(0, len(tids) - prompt_len)
+            done_chunks += b_len
 
         chunk_texts: list[str] = []
         chunk_pieces: list[list[str] | None] = []
@@ -681,6 +834,8 @@ class AsrEngine:
 
         segments = None
         if need_align and align_tok is not None:
+            if eff_prog is not None:
+                eff_prog.on_infer_stage("aligning subtitles…", ratio=0.97)
             ta0 = time.perf_counter()
             all_units: list[_AlignedUnit] = []
             for (s_samp, e_samp), ct, pcs, apack in zip(bounds, chunk_texts, chunk_pieces, ordered_align):
@@ -774,8 +929,10 @@ class AsrEngine:
         max_segment_chars: int | None = None,
         max_segment_s: float = 8.0,
         pause_split_s: float = 0.7,
+        progress: ProgressUI | None = None,
     ) -> tuple[TranscribeResult, float]:
         """Load an audio file and transcribe it. Returns (TranscribeResult, audio_duration_s)."""
+        eff_prog = progress if progress is not None else self._progress
         wav, dur_s = load_audio_16k_mono(audio_path)
         res = self.transcribe_one(
             wav,
@@ -788,6 +945,8 @@ class AsrEngine:
             max_segment_chars=max_segment_chars,
             max_segment_s=max_segment_s,
             pause_split_s=pause_split_s,
+            progress=eff_prog,
+            file_label=str(audio_path),
         )
         return res, dur_s
 

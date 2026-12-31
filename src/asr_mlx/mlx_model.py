@@ -193,6 +193,7 @@ class CohereAsrV2MLXModel:
         cache_limit_mb: int = 512,
         init_kv_cache_len: int = 80,
         quant_mode: str = "bf16",
+        on_quantize: Callable[[str], None] | None = None,
     ) -> None:
         if quant_mode not in QUANT_MODES:
             valid = ", ".join(QUANT_MODES.keys())
@@ -248,7 +249,7 @@ class CohereAsrV2MLXModel:
         if self._quant_spec is None:
             self._load_bf16_weights(root, ff_scale_f, c)
         else:
-            self._load_quantized_weights(root, ff_scale_f, c, self._quant_spec)
+            self._load_quantized_weights(root, ff_scale_f, c, self._quant_spec, on_quantize=on_quantize)
 
         # Custom Metal kernels + shapeless-compiled 2D encoder blocks interleaved with Metal glu_dw1d
         self._metal = EncoderMetalKernels(
@@ -476,6 +477,7 @@ class CohereAsrV2MLXModel:
         ff_scale_f: float,
         c: int,
         quant_spec: tuple[tuple[int, int], tuple[int, int]],
+        on_quantize: Callable[[str], None] | None = None,
     ) -> None:
         cache_path = _quant_cache_path(root, self.quant_mode)
         if cache_path.exists():
@@ -491,6 +493,8 @@ class CohereAsrV2MLXModel:
                 # Corrupted or incompatible cache file: fall back to clean rebuild
                 pass
 
+        if on_quantize is not None:
+            on_quantize(self.quant_mode)
         (enc_bits, enc_gs), (dec_bits, dec_gs) = quant_spec
         raw = mx.load(str(root / "model.safetensors"))
         bf16 = lambda key: raw[key].astype(mx.bfloat16)
@@ -1407,6 +1411,7 @@ class CohereAsrV2MLXModel:
         prompt_ids: list[int],
         cross_kv: list[tuple[mx.array, mx.array]],
         max_new_tokens: int = 256,
+        on_step: Callable[[int, int], None] | None = None,
     ) -> list[int]:
         """Run compiled L-layer prefill + compiled greedy decode with growing KV cache and 1-token async pipelining."""
         prompt_len = len(prompt_ids)
@@ -1448,6 +1453,8 @@ class CohereAsrV2MLXModel:
 
             tok_val = int(next_tok.item())
             out_ids.append(tok_val)
+            if on_step is not None:
+                on_step(len(out_ids) - prompt_len, 1)
             if tok_val == eos or queued_tok is None:
                 break
             next_tok = queued_tok
@@ -1460,13 +1467,14 @@ class CohereAsrV2MLXModel:
         prompt_ids: list[int],
         cross_kv_list: list[list[tuple[mx.array, mx.array]]],
         max_new_tokens: int = 256,
+        on_step: Callable[[int, int], None] | None = None,
     ) -> list[list[int]]:
         """Run concurrent batched GPU greedy decoding over B encoded chunks with exact cross-attention masking."""
         batch_size = len(cross_kv_list)
         if batch_size == 0:
             return []
         if batch_size == 1:
-            return [self.greedy_decode(prompt_ids, cross_kv_list[0], max_new_tokens=max_new_tokens)]
+            return [self.greedy_decode(prompt_ids, cross_kv_list[0], max_new_tokens=max_new_tokens, on_step=on_step)]
         if max_new_tokens <= 0:
             return [list(prompt_ids) for _ in range(batch_size)]
 
@@ -1532,13 +1540,18 @@ class CohereAsrV2MLXModel:
                 queued_toks = None
 
             tok_vals = next_toks.tolist()
+            emitted_step = 0
             for b in range(batch_size):
                 if not finished[b]:
                     tv = int(tok_vals[b])
                     out_ids[b].append(tv)
+                    emitted_step += 1
                     if tv == eos:
                         finished[b] = True
                         remaining -= 1
+            if on_step is not None and emitted_step > 0:
+                total_emitted = sum(len(o) - prompt_len for o in out_ids)
+                on_step(total_emitted, remaining)
 
             if remaining == 0 or queued_toks is None:
                 break

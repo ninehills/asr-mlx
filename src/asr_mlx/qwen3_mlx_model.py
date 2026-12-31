@@ -134,6 +134,7 @@ class Qwen3AsrMLXModel:
         cache_limit_mb: int = 512,
         init_kv_cache_len: int = 256,
         quant_mode: str = "bf16",
+        on_quantize: Callable[[str], None] | None = None,
     ) -> None:
         if quant_mode not in QUANT_MODES:
             valid = ", ".join(QUANT_MODES.keys())
@@ -194,7 +195,7 @@ class Qwen3AsrMLXModel:
             self._dec_lin: Callable = lambda x, w: x @ w.T
             self._dec_addmm: Callable = lambda acc, x, w: mx.addmm(acc, x, w.T)
         else:
-            self._load_quantized_weights(root, self._quant_spec)
+            self._load_quantized_weights(root, self._quant_spec, on_quantize=on_quantize)
             enc_bits, enc_gs = self._quant_spec[0]
             dec_bits, dec_gs = self._quant_spec[1]
             self._enc_lin = lambda x, w: mx.quantized_matmul(x, w[0], w[1], w[2], transpose=True, group_size=enc_gs, bits=enc_bits)
@@ -388,6 +389,7 @@ class Qwen3AsrMLXModel:
         self,
         root: Path,
         quant_spec: tuple[tuple[int, int], tuple[int, int]],
+        on_quantize: Callable[[str], None] | None = None,
     ) -> None:
         cache_path = _qwen_quant_cache_path(root, self.quant_mode)
         if cache_path.exists():
@@ -401,6 +403,8 @@ class Qwen3AsrMLXModel:
             except Exception:
                 pass
 
+        if on_quantize is not None:
+            on_quantize(self.quant_mode)
         (enc_bits, enc_gs), (dec_bits, dec_gs) = quant_spec
         raw = _load_safetensors_dir(root)
         bf16 = lambda k: raw[k].astype(mx.bfloat16)
@@ -692,6 +696,7 @@ class Qwen3AsrMLXModel:
         self,
         input_embeds: mx.array,
         max_new_tokens: int = 256,
+        on_step: Callable[[int, int], None] | None = None,
     ) -> list[int]:
         """Run fused eager prefill + fused eager decode with reusable KVCache pool and 1-token async pipelining."""
         seq_len = int(input_embeds.shape[0])
@@ -773,6 +778,8 @@ class Qwen3AsrMLXModel:
             if tok_val in eos_ids:
                 break
             out_ids.append(tok_val)
+            if on_step is not None:
+                on_step(len(out_ids), 1)
             if queued_tok is None:
                 break
             next_tok = queued_tok
@@ -784,13 +791,14 @@ class Qwen3AsrMLXModel:
         self,
         embeds_list: list[mx.array],
         max_new_tokens: int = 256,
+        on_step: Callable[[int, int], None] | None = None,
     ) -> list[list[int]]:
         """Left-padded fused eager concurrent batched GPU greedy decoding for multi-chunk long audio."""
         batch_size = len(embeds_list)
         if batch_size == 0:
             return []
         if batch_size == 1:
-            return [self.greedy_decode(embeds_list[0], max_new_tokens=max_new_tokens)]
+            return [self.greedy_decode(embeds_list[0], max_new_tokens=max_new_tokens, on_step=on_step)]
         if max_new_tokens <= 0:
             return [[] for _ in range(batch_size)]
 
@@ -941,6 +949,8 @@ class Qwen3AsrMLXModel:
                         alive_count -= 1
                     else:
                         out_ids[active_orig[local_i]].append(tv)
+            if on_step is not None:
+                on_step(sum(len(o) for o in out_ids), alive_count)
 
             if alive_count == 0 or queued_toks is None:
                 break

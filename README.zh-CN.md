@@ -78,18 +78,18 @@ uv tool install .
 asr-mlx recording.wav
 
 # 切换至 Qwen3-ASR-1.7B（Q8-Q5 默认甜点：中文 CER 5.86% 全榜最低，2.14 GB 内存，23.7x 实时）
-asr-mlx --preset qwen3-asr-1.7b meeting.m4a --stats
+asr-mlx --preset qwen3-asr-1.7b meeting.m4a
 
 # 切换至 Qwen3-ASR-0.6B（Q8-Q5 默认：0.92 GB 内存，53.2x 实时）或 BF16 原精度
-asr-mlx --preset qwen3-asr-0.6b lecture.mp3 --stats
+asr-mlx --preset qwen3-asr-0.6b lecture.mp3
 asr-mlx --preset qwen3-asr-0.6b-bf16 lecture.mp3
 
 # 或者显式拆分指定 --model 与 --quant
 asr-mlx --model qwen3-asr-1.7b --quant q8 recording.wav
 
 # 轻量极速模式：Cohere Transcribe 2.0 Nano（BF16 111x / Q8 163x 实时）
-asr-mlx --preset nano clip.wav --stats
-asr-mlx --preset nano-q8 clip.wav --stats
+asr-mlx --preset nano clip.wav
+asr-mlx --preset nano-q8 clip.wav
 
 # 结构化 JSONL 输出（默认自动包含带时间轴的拆句字幕 `segments`）
 asr-mlx --json clip1.wav clip2.m4a
@@ -114,8 +114,9 @@ asr-mlx --list
 | `--format` | `text` | 输出格式：`text`（纯文本）、`json`（含拆句时间轴 `segments`）、`srt` 或 `vtt`。 |
 | `--json` | `false` | `--format json` 快捷开关，按行输出结构化 JSON（默认含拆句字幕时间轴 `segments`）。 |
 | `--max-new-tokens` | `256` | 单段音频最大生成 token 数。 |
-| `--stats` | `false` | 在 `stderr` 打印模型加载耗时、推理耗时、实时倍数（RTFx）与切段数。 |
 | `--list` | `false` | 列出所有支持的模型与精选最佳预设。 |
+
+> 运行过程的所有进度（下载源测速、权重下载进度条、模型加载与量化、切段并发解码进度）以及最终性能统计面板均自动输出至 `stderr`，`stdout` 保持纯净可直接管道重定向。
 
 ---
 

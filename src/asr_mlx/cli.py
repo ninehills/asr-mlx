@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 
 from .alignment import SubtitleSegment, format_srt, format_vtt
 from .engine import AsrEngine
 from .mlx_model import QUANT_MODES
 from .presets import MODELS, PRESETS
+from .tui import ProgressUI
 
 
 def _serialize_segments(segments: list[SubtitleSegment]) -> list[dict]:
@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "audio",
         nargs="*",
-        help="One or more audio file paths (wav/flac/mp3/m4a; resampled to 16kHz mono automatically).",
+        help="One or more audio file paths (wav/flac/mp3/m4a/mp4; resampled to 16kHz mono automatically).",
     )
     p.add_argument(
         "--preset",
@@ -62,7 +62,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Shorthand for --format json (outputs JSON lines with sentence-level subtitle timestamps).",
     )
     p.add_argument("--max-new-tokens", type=int, default=256, help="Max generated tokens per chunk.")
-    p.add_argument("--stats", action="store_true", help="Print latency and RTFx stats to stderr.")
     p.add_argument("--list", action="store_true", dest="list_models", help="List available models and presets and exit.")
     return p
 
@@ -97,76 +96,74 @@ def main(argv: list[str] | None = None) -> int:
 
     want_timestamps = fmt in ("json", "srt", "vtt")
     lang = None if (args.language is None or args.language.lower() == "auto") else args.language
+    target_desc = args.model if args.model is not None else (args.preset or "2.0")
 
-    t_load = time.perf_counter()
-    if args.model is not None:
-        engine = AsrEngine(model=args.model, quant_mode=args.quant)
-    else:
-        engine = AsrEngine(preset=args.preset or "2.0", quant_mode=args.quant)
-    load_s = time.perf_counter() - t_load
+    with ProgressUI(stream=sys.stderr) as ui:
+        ui.start_session(target_desc, args.quant, args.audio, fmt)
 
-    total_audio_s = 0.0
-    total_wall_s = 0.0
-    total_chunks = 0
-    max_chunks = 1
-
-    for idx, path in enumerate(args.audio):
-        res, dur_s = engine.transcribe_file(
-            path,
-            language=lang,
-            max_new_tokens=args.max_new_tokens,
-            measure_stages=args.stats or fmt == "json",
-            return_timestamps=want_timestamps,
-        )
-        total_audio_s += dur_s
-        total_wall_s += res.total_ms / 1e3
-        total_chunks += res.num_chunks
-        if res.num_chunks > max_chunks:
-            max_chunks = res.num_chunks
-        rtfx = dur_s / max(1e-9, res.total_ms / 1e3)
-
-        if fmt == "json":
-            row: dict = {
-                "file": path,
-                "preset": engine.preset_name,
-                "quant": engine.quant_mode,
-                "language": lang or "auto",
-                "duration_s": round(dur_s, 3),
-                "total_ms": round(res.total_ms, 2),
-                "prep_ms": round(res.prep_ms, 2),
-                "enc_ms": round(res.enc_ms, 2),
-                "dec_ms": round(res.dec_ms, 2),
-                "align_ms": round(res.align_ms, 2),
-                "tokens": res.num_generated_tokens,
-                "rtfx": round(rtfx, 2),
-                "text": res.text,
-                "segments": _serialize_segments(res.segments or []),
-            }
-            if res.num_chunks > 1:
-                row["chunks"] = res.num_chunks
-            print(json.dumps(row, ensure_ascii=False), flush=True)
-        elif fmt == "srt":
-            if len(args.audio) > 1 and idx > 0:
-                print("", flush=True)
-            print(format_srt(res.segments or []), flush=True)
-        elif fmt == "vtt":
-            if len(args.audio) > 1 and idx > 0:
-                print("", flush=True)
-            print(format_vtt(res.segments or []), flush=True)
+        if args.model is not None:
+            engine = AsrEngine(model=args.model, quant_mode=args.quant, progress=ui)
         else:
-            if len(args.audio) > 1:
-                print(f"[{path}] {res.text}", flush=True)
-            else:
-                print(res.text, flush=True)
+            engine = AsrEngine(preset=args.preset or "2.0", quant_mode=args.quant, progress=ui)
 
-    if args.stats and fmt != "json":
-        agg_rtfx = total_audio_s / max(1e-9, total_wall_s)
-        chunks_str = f" chunks={total_chunks}" if max_chunks > 1 else ""
-        print(
-            f"[preset={engine.preset_name} quant={engine.quant_mode} load={load_s:.2f}s audio={total_audio_s:.2f}s "
-            f"wall={total_wall_s:.3f}s rtfx={agg_rtfx:.1f}x{chunks_str}]",
-            file=sys.stderr,
-        )
+        n_files = len(args.audio)
+        for idx, path in enumerate(args.audio):
+            ui.on_file_start(idx, n_files, path)
+            res, dur_s = engine.transcribe_file(
+                path,
+                language=lang,
+                max_new_tokens=args.max_new_tokens,
+                measure_stages=True,
+                return_timestamps=want_timestamps,
+                progress=ui,
+            )
+            rtfx = dur_s / max(1e-9, res.total_ms / 1e3)
+            ui.on_file_done(
+                duration_s=dur_s,
+                wall_s=res.total_ms / 1e3,
+                tokens=res.num_generated_tokens,
+                n_chunks=res.num_chunks,
+                n_segments=len(res.segments) if res.segments is not None else None,
+                prep_ms=res.prep_ms,
+                enc_ms=res.enc_ms,
+                dec_ms=res.dec_ms,
+                align_ms=res.align_ms,
+            )
+
+            if fmt == "json":
+                row: dict = {
+                    "file": path,
+                    "preset": engine.preset_name,
+                    "quant": engine.quant_mode,
+                    "language": lang or "auto",
+                    "duration_s": round(dur_s, 3),
+                    "total_ms": round(res.total_ms, 2),
+                    "prep_ms": round(res.prep_ms, 2),
+                    "enc_ms": round(res.enc_ms, 2),
+                    "dec_ms": round(res.dec_ms, 2),
+                    "align_ms": round(res.align_ms, 2),
+                    "tokens": res.num_generated_tokens,
+                    "rtfx": round(rtfx, 2),
+                    "text": res.text,
+                    "segments": _serialize_segments(res.segments or []),
+                }
+                if res.num_chunks > 1:
+                    row["chunks"] = res.num_chunks
+                print(json.dumps(row, ensure_ascii=False), flush=True)
+            elif fmt == "srt":
+                if n_files > 1 and idx > 0:
+                    print("", flush=True)
+                print(format_srt(res.segments or []), flush=True)
+            elif fmt == "vtt":
+                if n_files > 1 and idx > 0:
+                    print("", flush=True)
+                print(format_vtt(res.segments or []), flush=True)
+            else:
+                if n_files > 1:
+                    print(f"[{path}] {res.text}", flush=True)
+                else:
+                    print(res.text, flush=True)
+
     return 0
 
 

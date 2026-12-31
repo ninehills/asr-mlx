@@ -78,18 +78,18 @@ uv tool install .
 asr-mlx recording.wav
 
 # Switch to Qwen3-ASR-1.7B (Q8-Q5 sweet spot: lowest ZH CER 5.86%, 2.14 GB RAM, 23.7x real-time)
-asr-mlx --preset qwen3-asr-1.7b meeting.m4a --stats
+asr-mlx --preset qwen3-asr-1.7b meeting.m4a
 
 # Switch to Qwen3-ASR-0.6B (Q8-Q5 sweet spot: 0.92 GB RAM, 53.2x real-time) or BF16 lossless
-asr-mlx --preset qwen3-asr-0.6b lecture.mp3 --stats
+asr-mlx --preset qwen3-asr-0.6b lecture.mp3
 asr-mlx --preset qwen3-asr-0.6b-bf16 lecture.mp3
 
 # Or specify --model and --quant independently
 asr-mlx --model qwen3-asr-1.7b --quant q8 recording.wav
 
 # Ultra-low-latency lightweight presets: Cohere Transcribe 2.0 Nano (111x BF16 / 163x Q8)
-asr-mlx --preset nano clip.wav --stats
-asr-mlx --preset nano-q8 clip.wav --stats
+asr-mlx --preset nano clip.wav
+asr-mlx --preset nano-q8 clip.wav
 
 # Structured JSONL (includes sentence-level subtitle `segments` by default)
 asr-mlx --json clip1.wav clip2.m4a
@@ -114,8 +114,9 @@ asr-mlx --list
 | `--format` | `text` | Output format: `text` (plain text), `json` (with sentence subtitle `segments`), `srt`, or `vtt`. |
 | `--json` | `false` | Shorthand for `--format json` (emits JSON Lines with sentence-level subtitle `segments`). |
 | `--max-new-tokens` | `256` | Maximum generated tokens per audio chunk. |
-| `--stats` | `false` | Print load time, wall time, RTFx, and chunk count summary to `stderr`. |
 | `--list` | `false` | List available models and curated presets and exit. |
+
+> Live progress (mirror probing, model download, loading, chunking, batched decoding, and final performance summary) is rendered automatically to `stderr` so `stdout` stays clean for piping (`--json`, `--format srt|vtt`).
 
 ---
 
