@@ -38,7 +38,7 @@ from .segmenter import find_segment_boundaries
 from .tokenizer import AlignmentTokenizer, SimpleTokenizer
 from .tui import ProgressUI
 
-DEFAULT_PRESET = "nano"
+DEFAULT_PRESET = "cohere-nano"
 _NO_SPACE_LANGS = {"zh", "ja"}
 
 

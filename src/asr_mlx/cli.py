@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--preset",
         default=None,
-        help="Curated (model, quant) preset (default: 2.0; see --list).",
+        help="Curated (model, quant) preset: <model> (recommended) or <model>-fast / <model>-slow (default: cohere-nano; see --list).",
     )
     p.add_argument(
         "--model",
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
 
     want_timestamps = fmt in ("json", "srt", "vtt")
     lang = None if (args.language is None or args.language.lower() == "auto") else args.language
-    target_desc = args.model if args.model is not None else (args.preset or "2.0")
+    target_desc = args.model if args.model is not None else (args.preset or "cohere-nano")
 
     with ProgressUI(stream=sys.stderr) as ui:
         ui.start_session(target_desc, args.quant, args.audio, fmt)
@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.model is not None:
             engine = AsrEngine(model=args.model, quant_mode=args.quant, progress=ui)
         else:
-            engine = AsrEngine(preset=args.preset or "2.0", quant_mode=args.quant, progress=ui)
+            engine = AsrEngine(preset=args.preset or "cohere-nano", quant_mode=args.quant, progress=ui)
 
         n_files = len(args.audio)
         for idx, path in enumerate(args.audio):

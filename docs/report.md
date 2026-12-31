@@ -16,14 +16,14 @@ Key results under the unified clean idle benchmark protocol (`~105–112 GB/s` D
 4. **Minimal Distribution Footprint**: Stripped runtime dependencies to **`mlx` + `numpy` only** (4 packages total: `asr-mlx`, `mlx`, `mlx-metal`, `numpy`).
 
 <p align="center">
-  <img src="assets/figures/pareto_frontier.png" alt="Figure 1: Speed-Accuracy Pareto Frontier & Bilingual Recognition Fidelity" width="100%" />
+  <img src="../assets/figures/pareto_frontier.png" alt="Figure 1: Speed-Accuracy Pareto Frontier & Bilingual Recognition Fidelity" width="100%" />
 </p>
 
 ---
 
 ## 1. Hardware Microbenchmarking & Roofline Speed-of-Light (SOL)
 
-Before writing any engine code, we measured the achievable silicon ceilings on the target **Apple M5** (`applegpu_g17g`, 10-core GPU, 32 GB Unified Memory, `mlx 0.33.0`, `torch 2.16.0`) via [`sre/microbench_m5.py`](sre/microbench_m5.py) (raw data in [`sre/hardware_measured.json`](sre/hardware_measured.json)):
+Before writing any engine code, we measured the achievable silicon ceilings on the target **Apple M5** (`applegpu_g17g`, 10-core GPU, 32 GB Unified Memory, `mlx 0.33.0`, `torch 2.16.0`) via [`sre/microbench_m5.py`](../sre/microbench_m5.py) (raw data in [`sre/hardware_measured.json`](../sre/hardware_measured.json)):
 
 | Microbenchmark Metric | Measured Achievable | Theoretical / Reference | Notes |
 | --- | ---: | ---: | --- |
@@ -102,14 +102,14 @@ Each iteration isolated a single hypothesis against the frozen harness (`sre/led
 1. **Structural Redundancy Elimination (Iter 1)**: HF Transformers recomputed the encoder projection and cross-attention K/V inside every decode step. Folding `BatchNorm1d` into `depthwise_conv` weights at load time and precomputing cross-KV once per utterance eliminated redundant work immediately.
 2. **Graph Compilation & Metal Buffer Pool Hygiene (Iter 2)**: Compiling all 24 Conformer layers + projector + cross-KV as a single `shapeless=True` MLX graph removed Python dispatch overhead. Crucially, dynamic sequence lengths caused MLX's default Metal allocator cache to balloon to **7.63 GB**, thrashing unified memory pages; capping `mx.set_cache_limit(512 MB)` reduced resident cache to **0.54 GB** and stabilized allocation latency.
 3. **Lean 2D Decoder Reaching 86% of Hardware GEMV Floor (Iter 3)**: Replaced `mx.where` full-cache copies and `mx.take` gathers with in-place `mx.slice_update`, eliminated `T=1` transposes, fused bias + residual projections into 2D `mx.addmm`, compiled the 4-layer prompt prefill, and switched to a growing KV cache (`80 → 264`). Per-token latency hit **1.389 ms/tok** (86% of Apple M5's measured `1.192 ms/tok` isolated GEMV floor).
-4. **Five Custom Apple Metal Compute Kernels (Iter 4, [`metal_kernels.py`](src/asr_mlx/metal_kernels.py))**:
+4. **Five Custom Apple Metal Compute Kernels (Iter 4, [`metal_kernels.py`](../src/asr_mlx/metal_kernels.py))**:
    - `sub_c0c2_1x4` (fused `conv0 + SiLU + conv2 + bias`): **5.2x** faster than unfused MLX ops.
    - `sub_c5_1x4` (fused `conv3_bias + SiLU + conv5 + bias`): **5.0x** faster.
    - `sub_c6_silu_tr` (fused `conv6_bias + SiLU + NHWC→NTC transpose`).
    - `enc_glu_dw1d_t64` (shared-memory tiled `pw1_bias + GLU + depthwise_conv1d(K=9) + bias + SiLU` in FP32 accumulation — also tightened `mean_kl` from `8.32e-5` to `6.35e-5`).
    - `enc_cross_kv_norm_tr` (batched simdgroup LayerNorm + multi-head transpose across all decoder layers in one launch).
    All five kernels were parameterized for arbitrary `enc_hidden % 32 == 0` and arbitrary `dec_layers_n`, supporting both `nano` (24L×768 / 4L) and `2.0` (48L×1280 / 8L) with zero code duplication.
-5. **Zero-PyTorch GPU Mel-STFT (Iter 5, [`features.py`](src/asr_mlx/features.py))**: Replaced CPU PyTorch/SciPy STFT with a fused Metal pre-kernel (`dither + preemphasis + Hann windowing`) feeding `mx.fft.rfft` and compiled Slaney 128-bin log-mel normalization directly in unified memory (`0.17 ms/utt` effective).
+5. **Zero-PyTorch GPU Mel-STFT (Iter 5, [`features.py`](../src/asr_mlx/features.py))**: Replaced CPU PyTorch/SciPy STFT with a fused Metal pre-kernel (`dither + preemphasis + Hann windowing`) feeding `mx.fft.rfft` and compiled Slaney 128-bin log-mel normalization directly in unified memory (`0.17 ms/utt` effective).
 
 ### Verified Dead Ends (Documented to Save Future Effort)
 
@@ -148,17 +148,17 @@ To break through the BF16 decoder bandwidth wall (`302 MB/token`) without degrad
 Real-world audio often exceeds Cohere Transcribe's native 30-second encoder window. Naive fixed-window slicing cuts mid-word and destroys contextual recognition at boundaries, while sequential chunk decoding leaves GPU arithmetic units underutilized (`I ≈ 1 << 109.1`).
 
 <p align="center">
-  <img src="assets/figures/sol_and_scaling.png" alt="Figure 2: Stage-Level Wall-Time Decomposition and Long-Audio Scaling" width="100%" />
+  <img src="../assets/figures/sol_and_scaling.png" alt="Figure 2: Stage-Level Wall-Time Decomposition and Long-Audio Scaling" width="100%" />
 </p>
 
-### Adaptive-Noise DP Pause Segmenter ([`segmenter.py`](src/asr_mlx/segmenter.py))
+### Adaptive-Noise DP Pause Segmenter ([`segmenter.py`](../src/asr_mlx/segmenter.py))
 
 1. **Zero-Overhead Fast Path**: Recordings `≤ 30.0 s` bypass segmentation entirely (`B=1` direct path).
 2. **Adaptive Noise-Floor Estimation**: Computes 10 ms frame RMS energy in pure NumPy and estimates the ambient noise floor from the lower energy percentile, automatically adapting to both studio recordings and noisy environments (`-40 dB` continuous noise).
 3. **Global Dynamic Programming Cut Selection**: Identifies candidate silence/pause runs (`≥ 350 ms`) and runs DP over segment bounds `[6 s, 30 s]` (target ~22–26 s) to maximize pause depth and duration while avoiding short trailing fragments.
 4. **Speed & Accuracy**: Processes **10 minutes of 16 kHz audio in 2.76 ms** on CPU and placed **100% of cut boundaries inside genuine inter-sentence pauses** (0 mid-sentence cuts) across clean and `-40 dB` noisy multi-sentence streams.
 
-### Automatic Batched GPU Decoding ([`mlx_model.py`](src/asr_mlx/mlx_model.py) & [`qwen3_mlx_model.py`](src/asr_mlx/qwen3_mlx_model.py))
+### Automatic Batched GPU Decoding ([`mlx_model.py`](../src/asr_mlx/mlx_model.py) & [`qwen3_mlx_model.py`](../src/asr_mlx/qwen3_mlx_model.py))
 
 When segmentation yields multiple chunks, the engine automatically batches decoder execution on GPU (`max_batch = 8` for `2.0`, `max_batch = 12` for `nano`, and left-padded batched decoding for `Qwen3-ASR`):
 - **Bucketed Cross-Attention Masking**: Encoded chunk sequences are padded to `padded_t = ceil(max_t / 64) * 64` (at most 6 buckets across 0–30 s) with an exact boolean `cross_mask` passed to `mx.fast.scaled_dot_product_attention`, enabling shape-cached `mx.compile` without graph explosion.
@@ -170,7 +170,7 @@ When segmentation yields multiple chunks, the engine automatically batches decod
 ## 6. Minimal 2-Dependency Distribution Architecture
 
 <p align="center">
-  <img src="assets/figures/architecture.png" alt="Figure 3: Unified Apple Silicon MLX + Metal Inference Architecture" width="100%" />
+  <img src="../assets/figures/architecture.png" alt="Figure 3: Unified Apple Silicon MLX + Metal Inference Architecture" width="100%" />
 </p>
 
 To make distribution effortless (`uv tool install` / `pip install`), we eliminated every heavy ML and media dependency from the runtime path:
@@ -226,4 +226,4 @@ We extended the same zero-bloat MLX runtime (`mlx` + `numpy` only) to support **
 | **`qwen3-asr-1.7b` (`q8`)** | 2.79 GB | 0.50 s | **3.31%** | 5.95% | 16.8x | 43.2 | 23.1x (6.59 s) | 28.2x (7.41 s) |
 | `qwen3-asr-1.7b` (`bf16`) | 4.70 GB | 0.79 s | — | — | 9.8x | 24.4 | 16.5x (9.21 s) | 20.2x (10.32 s) |
 
-Based on this Pareto frontier, each of the 4 models exposes at most 2 curated `--preset` entries (`2.0`/`2.0-q4`, `nano`/`nano-q8`, `qwen3-asr-1.7b`/`qwen3-asr-1.7b-q8`, `qwen3-asr-0.6b`/`qwen3-asr-0.6b-bf16`), while `--model` + `--quant` remains available for arbitrary combinations.
+Based on this Pareto frontier, each of the 4 models exposes two canonical `--preset` entries (`<model>` recommended, plus `<model>-fast` or `<model>-slow`: `cohere-nano`/`cohere-nano-fast`, `cohere-2.0`/`cohere-2.0-fast`, `qwen3-asr-1.7b`/`qwen3-asr-1.7b-fast`, `qwen3-asr-0.6b`/`qwen3-asr-0.6b-slow`, with `cohere-nano` as default), while `--model` + `--quant` remains available for arbitrary combinations.

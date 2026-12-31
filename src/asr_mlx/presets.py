@@ -50,15 +50,6 @@ class SourceProbeResult:
 
 
 MODELS: dict[str, ModelSpec] = {
-    "cohere-2.0": ModelSpec(
-        name="cohere-2.0",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        family="cohere",
-        default_quant="q8-q6",
-        description="Cohere Transcribe 2.0 (2.1B FastConformer + GQA Decoder)",
-        sharded=False,
-        aliases=("2.0", "cohere-transcribe-2.0", "full", "2b", "large"),
-    ),
     "cohere-nano": ModelSpec(
         name="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
@@ -66,7 +57,14 @@ MODELS: dict[str, ModelSpec] = {
         default_quant="bf16",
         description="Cohere Transcribe 2.0 Nano (456M FastConformer + GQA Decoder)",
         sharded=False,
-        aliases=("nano", "2.0-nano", "cohere-2.0-nano", "cohere-transcribe-2.0-nano"),
+    ),
+    "cohere-2.0": ModelSpec(
+        name="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        default_quant="q8-q6",
+        description="Cohere Transcribe 2.0 (2.1B FastConformer + GQA Decoder)",
+        sharded=False,
     ),
     "qwen3-asr-1.7b": ModelSpec(
         name="qwen3-asr-1.7b",
@@ -75,7 +73,6 @@ MODELS: dict[str, ModelSpec] = {
         default_quant="q8-q5",
         description="Qwen3-ASR-1.7B (24L Audio Tower + 28L Qwen3 Decoder)",
         sharded=True,
-        aliases=("qwen3-1.7b", "qwen-1.7b", "1.7b", "qwen/qwen3-asr-1.7b"),
     ),
     "qwen3-asr-0.6b": ModelSpec(
         name="qwen3-asr-0.6b",
@@ -84,47 +81,42 @@ MODELS: dict[str, ModelSpec] = {
         default_quant="q8-q5",
         description="Qwen3-ASR-0.6B (18L Audio Tower + 28L Qwen3 Decoder)",
         sharded=False,
-        aliases=("qwen3-0.6b", "qwen-0.6b", "0.6b", "qwen/qwen3-asr-0.6b"),
     ),
 }
 
-# Up to 2 Pareto-optimal presets per model
+# Exactly 2 presets per model: <model> (recommended) and <model>-fast or <model>-slow
 PRESETS: dict[str, ModelPreset] = {
-    "2.0": ModelPreset(
-        name="2.0",
-        model="cohere-2.0",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        family="cohere",
-        description="Cohere 2.0 (2.1B Q8-Q6 sweet spot: EN 3.31%, ZH 5.95%, 70x RTFx, 2.23 GB)",
-        quant_mode="q8-q6",
-        aliases=("cohere-2.0", "cohere-transcribe-2.0", "full", "2b", "large", "2.0-q8-q6"),
-    ),
-    "2.0-q4": ModelPreset(
-        name="2.0-q4",
-        model="cohere-2.0",
-        repo_id="CohereLabs/cohere-transcribe-2.0",
-        family="cohere",
-        description="Cohere 2.0 (2.1B Q4 compact/fast: 84x RTFx, 1.28 GB)",
-        quant_mode="q4",
-        aliases=("cohere-2.0-q4", "full-q4", "2b-q4"),
-    ),
-    "nano": ModelPreset(
-        name="nano",
+    "cohere-nano": ModelPreset(
+        name="cohere-nano",
         model="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         family="cohere",
-        description="Cohere 2.0 Nano (456M BF16 lossless: 111x RTFx, 0.89 GB)",
+        description="Cohere 2.0 Nano (BF16 lossless, 111x RTFx, 0.89 GB)",
         quant_mode="bf16",
-        aliases=("cohere-nano", "2.0-nano", "cohere-transcribe-2.0-nano", "nano-bf16"),
     ),
-    "nano-q8": ModelPreset(
-        name="nano-q8",
+    "cohere-nano-fast": ModelPreset(
+        name="cohere-nano-fast",
         model="cohere-nano",
         repo_id="CohereLabs/cohere-transcribe-2.0-nano",
         family="cohere",
-        description="Cohere 2.0 Nano (456M Q8 ultra-fast: 163x RTFx, 0.51 GB)",
+        description="Cohere 2.0 Nano fast (Q8, 163x RTFx, 0.51 GB)",
         quant_mode="q8",
-        aliases=("cohere-nano-q8", "2.0-nano-q8"),
+    ),
+    "cohere-2.0": ModelPreset(
+        name="cohere-2.0",
+        model="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        description="Cohere 2.0 (Q8-Q6 sweet spot: EN 3.31%, ZH 5.95%, 70x RTFx, 2.23 GB)",
+        quant_mode="q8-q6",
+    ),
+    "cohere-2.0-fast": ModelPreset(
+        name="cohere-2.0-fast",
+        model="cohere-2.0",
+        repo_id="CohereLabs/cohere-transcribe-2.0",
+        family="cohere",
+        description="Cohere 2.0 fast (Q4 compact: EN 3.39%, ZH 6.02%, 84x RTFx, 1.28 GB)",
+        quant_mode="q4",
     ),
     "qwen3-asr-1.7b": ModelPreset(
         name="qwen3-asr-1.7b",
@@ -134,17 +126,15 @@ PRESETS: dict[str, ModelPreset] = {
         description="Qwen3-ASR-1.7B (Q8-Q5 sweet spot: ZH 5.86%, EN 3.57%, 24x RTFx, 2.14 GB)",
         init_kv_cache_len=256,
         quant_mode="q8-q5",
-        aliases=("qwen3-1.7b", "qwen3-asr-1.7b-q8-q5"),
     ),
-    "qwen3-asr-1.7b-q8": ModelPreset(
-        name="qwen3-asr-1.7b-q8",
+    "qwen3-asr-1.7b-fast": ModelPreset(
+        name="qwen3-asr-1.7b-fast",
         model="qwen3-asr-1.7b",
         repo_id="Qwen/Qwen3-ASR-1.7B",
         family="qwen3_asr",
-        description="Qwen3-ASR-1.7B (Q8 max accuracy: EN 3.31%, ZH 5.95%, 17x RTFx, 2.79 GB)",
+        description="Qwen3-ASR-1.7B fast (Q8-Q4: EN 3.57%, ZH 6.15%, 33x RTFx, 1.93 GB)",
         init_kv_cache_len=256,
-        quant_mode="q8",
-        aliases=("qwen3-1.7b-q8",),
+        quant_mode="q8-q4",
     ),
     "qwen3-asr-0.6b": ModelPreset(
         name="qwen3-asr-0.6b",
@@ -154,17 +144,15 @@ PRESETS: dict[str, ModelPreset] = {
         description="Qwen3-ASR-0.6B (Q8-Q5 sweet spot: EN 4.33%, ZH 6.35%, 53x RTFx, 0.92 GB)",
         init_kv_cache_len=256,
         quant_mode="q8-q5",
-        aliases=("qwen3-0.6b", "qwen3-asr-0.6b-q8-q5"),
     ),
-    "qwen3-asr-0.6b-bf16": ModelPreset(
-        name="qwen3-asr-0.6b-bf16",
+    "qwen3-asr-0.6b-slow": ModelPreset(
+        name="qwen3-asr-0.6b-slow",
         model="qwen3-asr-0.6b",
         repo_id="Qwen/Qwen3-ASR-0.6B",
         family="qwen3_asr",
-        description="Qwen3-ASR-0.6B (BF16 exact lossless: EN 4.81%, ZH 6.63%, 28x RTFx, 1.88 GB)",
+        description="Qwen3-ASR-0.6B lossless BF16 (top-1=1.000 vs HF, 28x RTFx, 1.88 GB)",
         init_kv_cache_len=256,
         quant_mode="bf16",
-        aliases=("qwen3-0.6b-bf16",),
     ),
 }
 
@@ -237,14 +225,6 @@ def get_preset(name: str) -> ModelPreset:
     key = _PRESET_ALIAS_MAP.get(low)
     if key is not None:
         return PRESETS[key]
-
-    # Dynamic `<model>-<quant>` resolution (e.g. `2.0-bf16`, `qwen3-asr-1.7b-q8`)
-    for q in sorted(QUANT_MODES.keys(), key=len, reverse=True):
-        suffix = f"-{q}"
-        if low.endswith(suffix):
-            base = low[: -len(suffix)]
-            if base in _MODEL_ALIAS_MAP:
-                return make_preset_for_model(_MODEL_ALIAS_MAP[base], q)
 
     valid = ", ".join(PRESETS.keys())
     raise ValueError(f"Unknown model preset {name!r}. Valid presets: {valid}")
