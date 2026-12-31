@@ -86,6 +86,15 @@ Each model provides two canonical presets: `<model>` (recommended) and `<model>-
 | `qwen3-asr-0.6b` | `qwen3-asr-0.6b` (0.78B) | `q8-q5` | 0.92 GB | 4.33% | 6.35% | 53.2x |
 | `qwen3-asr-0.6b-slow` | `qwen3-asr-0.6b` (0.78B) | `bf16` | 1.88 GB | 4.81% | 6.63% | 27.8x |
 
+### Why is `cohere-2.0` (2.1B) ~3x faster than `qwen3-asr-1.7b` (2.0B)?
+
+Single-concurrency (`B=1`) autoregressive decoding is strictly memory-bandwidth bound: every generated token must stream all active decoder and vocabulary head (`lm_head`) weights from unified memory, and the two models allocate their ~2B parameters very differently:
+
+- **`cohere-2.0` (heavy encoder, shallow decoder)**: ~1.99B parameters sit in the 48-layer FastConformer encoder (executed once per utterance), while the decoder has only **8 layers** and a **16,384** vocabulary — streaming just **~105 MB/token** in `q8-q6`.
+- **`qwen3-asr-1.7b` (audio tower + full LLM decoder)**: the decoder is a full **28-layer Qwen3-1.7B** LLM with a **151,936**-token `lm_head` — streaming **~1,183 MB/token** in `q8-q5` (**11x** more traffic per token, with `lm_head` alone accounting for 18%).
+
+Under the same Apple Silicon memory bandwidth (both engines already saturate 82%–96% of achievable bandwidth during pure decoding), `cohere-2.0` decodes substantially faster, while `qwen3-asr-1.7b` trades throughput for stronger 28-layer LLM language modeling and achieves the lowest Chinese CER (5.86%).
+
 See **[`docs/report.md`](docs/report.md)** for full hardware microbenchmarks, architecture diagrams, long-audio batching results, and optimization ablations.
 
 ## Python API
