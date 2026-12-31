@@ -135,6 +135,34 @@ class EncoderLayerWeights:
 
 
 @dataclass
+class BoundaryBlockWeights:
+    norm_w: mx.array     # (H,) float32
+    norm_b: mx.array     # (H,) float32
+    conv_w: mx.array     # (H, K, H) float32 for mx.conv1d
+    conv_b: mx.array     # (H,) float32
+    pw_w: mx.array       # (H, H) float32 NN
+    pw_b: mx.array       # (H,) float32
+    dilation: int
+    padding: int
+
+
+@dataclass
+class AlignmentHeadWeights:
+    word_timestamp_layer: int
+    word_boundary_layer: int
+    ctc_w: mx.array      # (D_e, V_ctc) float32 NN
+    ctc_b: mx.array      # (V_ctc,) float32
+    enc_proj_w: mx.array # (D_e, H) float32 NN
+    enc_proj_b: mx.array # (H,) float32
+    sub_emb: mx.array    # (8, H) float32
+    mel_proj_w: mx.array # (H, 5, 128) float32 for mx.conv1d
+    mel_proj_b: mx.array # (H,) float32
+    blocks: list[BoundaryBlockWeights]
+    out_w: mx.array      # (H, 2) float32 NN
+    out_b: mx.array      # (2,) float32
+
+
+@dataclass
 class DecoderLayerWeights:
     self_norm: mx.array
     self_q_w: LinearWeight
@@ -173,8 +201,13 @@ class CohereAsrV2MLXModel:
         self._quant_spec = QUANT_MODES[quant_mode]
 
         root = Path(model_path)
+        self._model_root = root
         cfg = json.loads((root / "config.json").read_text(encoding="utf-8"))
         enc_cfg, dec_cfg = cfg["encoder_config"], cfg["decoder_config"]
+        self._align_cfg: dict | None = cfg.get("alignment_head_config")
+        self._align_weights: AlignmentHeadWeights | None = None
+        self._align_tap_mids: dict[int, Callable] | None = None
+        self._align_head_fn: Callable | None = None
 
         self.enc_hidden = int(enc_cfg["hidden_size"])
         self.enc_layers_n = int(enc_cfg["num_hidden_layers"])
@@ -642,6 +675,126 @@ class CohereAsrV2MLXModel:
         self._enc_head = _make_head(enc_layers[0])
         self._enc_mids = [_make_mid(enc_layers[i], enc_layers[i + 1]) for i in range(self.enc_layers_n - 1)]
         self._enc_tail = _make_tail(enc_layers[-1])
+        self._enc_lin = _lin
+        self._enc_do_ffn = _do_ffn
+        self._enc_do_sa = _do_sa
+
+    def _ensure_alignment_head(self) -> AlignmentHeadWeights:
+        """Lazily load FP32 alignment_head weights & compile tap/boundary graphs only when timestamps are requested."""
+        if self._align_weights is not None:
+            return self._align_weights
+        if not self._align_cfg:
+            raise RuntimeError("Model config.json does not contain alignment_head_config.")
+
+        acfg = self._align_cfg
+        ts_layer = int(acfg["word_timestamp_layer"])
+        wb_layer = int(acfg["word_boundary_layer"])
+        kernel_size = int(acfg.get("kernel_size", 5))
+        dilations = [int(d) for d in acfg.get("word_boundary_dilations", [1, 2, 4, 8])]
+
+        raw = mx.load(str(self._model_root / "model.safetensors"))
+        f32 = lambda k: raw[k].astype(mx.float32)
+
+        ctc_w = mx.contiguous(f32(f"aux_ctc.heads.{ts_layer}.net.1.weight").squeeze(-1).T)
+        ctc_b = f32(f"aux_ctc.heads.{ts_layer}.net.1.bias")
+
+        enc_proj_w = mx.contiguous(f32("aux_ctc.boundary_head.enc_proj.weight").T)
+        enc_proj_b = f32("aux_ctc.boundary_head.enc_proj.bias")
+        sub_emb = f32("aux_ctc.boundary_head.sub")
+        mel_proj_w = mx.contiguous(f32("aux_ctc.boundary_head.mel_proj.weight").transpose(0, 2, 1))
+        mel_proj_b = f32("aux_ctc.boundary_head.mel_proj.bias")
+
+        blocks: list[BoundaryBlockWeights] = []
+        for idx, dil in enumerate(dilations):
+            bp = f"aux_ctc.boundary_head.blocks.{idx}"
+            blocks.append(
+                BoundaryBlockWeights(
+                    norm_w=f32(f"{bp}.norm.weight"),
+                    norm_b=f32(f"{bp}.norm.bias"),
+                    conv_w=mx.contiguous(f32(f"{bp}.conv.weight").transpose(0, 2, 1)),
+                    conv_b=f32(f"{bp}.conv.bias"),
+                    pw_w=mx.contiguous(f32(f"{bp}.pw.weight").squeeze(-1).T),
+                    pw_b=f32(f"{bp}.pw.bias"),
+                    dilation=dil,
+                    padding=dil * (kernel_size // 2),
+                )
+            )
+
+        out_w = mx.contiguous(f32("aux_ctc.boundary_head.out.weight").squeeze(-1).T)
+        out_b = f32("aux_ctc.boundary_head.out.bias")
+
+        aw = AlignmentHeadWeights(
+            word_timestamp_layer=ts_layer,
+            word_boundary_layer=wb_layer,
+            ctc_w=ctc_w,
+            ctc_b=ctc_b,
+            enc_proj_w=enc_proj_w,
+            enc_proj_b=enc_proj_b,
+            sub_emb=sub_emb,
+            mel_proj_w=mel_proj_w,
+            mel_proj_b=mel_proj_b,
+            blocks=blocks,
+            out_w=out_w,
+            out_b=out_b,
+        )
+        to_eval: list[mx.array] = []
+        _collect_arrays(aw, to_eval)
+        for blk in blocks:
+            _collect_arrays(blk, to_eval)
+        mx.eval(*to_eval)
+        del raw
+        mx.clear_cache()
+
+        _lin = self._enc_lin
+        _do_ffn = self._enc_do_ffn
+        _do_sa = self._enc_do_sa
+        enc_eps = self.enc_eps
+
+        def _make_mid_tap(lp: EncoderLayerWeights, ln: EncoderLayerWeights) -> Callable:
+            def _mid_tap(x: mx.array, h_dw: mx.array) -> tuple[mx.array, mx.array, mx.array]:
+                x = x + (_lin(h_dw, lp.conv_pw2_w) + lp.conv_pw2_b)
+                x = _do_ffn(x, lp.ff2)
+                x_tap = x
+                x = _do_ffn(x, ln.ff1)
+                x = _do_sa(x, ln)
+                ab = _lin(mx.fast.rms_norm(x, ln.norm_conv, enc_eps), ln.conv_pw1_w)
+                return x, ab, x_tap
+
+            return mx.compile(_mid_tap, shapeless=True)
+
+        tap_mids: dict[int, Callable] = {}
+        for tap_idx in {ts_layer, wb_layer}:
+            if 0 <= tap_idx < self.enc_layers_n - 1:
+                tap_mids[tap_idx] = _make_mid_tap(self.encoder_layers[tap_idx], self.encoder_layers[tap_idx + 1])
+
+        def _run_alignment_heads(x_ts: mx.array, x_wb: mx.array, mel_3d: mx.array) -> tuple[mx.array, mx.array]:
+            ts_logits = x_ts.astype(mx.float32) @ aw.ctc_w + aw.ctc_b
+
+            t_mel = mel_3d.shape[1]
+            h = (x_wb.astype(mx.float32) @ aw.enc_proj_w + aw.enc_proj_b)[:, None, :] + aw.sub_emb[None, :, :]
+            h = h.reshape(-1, h.shape[-1])
+            if h.shape[0] < t_mel:
+                h = mx.pad(h, [(0, t_mel - h.shape[0]), (0, 0)])
+            h = h[:t_mel]
+            mel_p = mx.conv1d(mel_3d.astype(mx.float32), aw.mel_proj_w, padding=2)[0] + aw.mel_proj_b
+            cur = h + mel_p
+
+            for blk in aw.blocks:
+                res = cur
+                mean = mx.mean(cur)
+                var = mx.mean((cur - mean) ** 2)
+                normed = (cur - mean) * mx.rsqrt(var + 1e-5) * blk.norm_w + blk.norm_b
+                c = mx.conv1d(normed[None, :, :], blk.conv_w, stride=1, padding=blk.padding, dilation=blk.dilation)[0]
+                c = nn.gelu(c + blk.conv_b)
+                cur = res + (c @ blk.pw_w + blk.pw_b)
+
+            wb_logits = cur @ aw.out_w + aw.out_b
+            return ts_logits, wb_logits
+
+        self._align_weights = aw
+        self._align_tap_mids = tap_mids
+        self._align_head_fn = _run_alignment_heads
+        return aw
 
     def _get_prompt_array(self, prompt_ids: list[int]) -> mx.array:
         key = tuple(prompt_ids)
@@ -1138,8 +1291,18 @@ class CohereAsrV2MLXModel:
         self._batch_dec_step_cache[key] = fn
         return fn
 
-    def encode(self, input_features: mx.array, valid_len: int | None = None) -> list[tuple[mx.array, mx.array]]:
-        """Run Metal-fused subsampler + N Conformer blocks + batched cross-KV precomputation."""
+    def encode(
+        self,
+        input_features: mx.array,
+        valid_len: int | None = None,
+        *,
+        return_alignment: bool = False,
+    ) -> list[tuple[mx.array, mx.array]] | tuple[list[tuple[mx.array, mx.array]], mx.array, mx.array]:
+        """Run Metal-fused subsampler + N Conformer blocks + batched cross-KV precomputation.
+
+        When `return_alignment=True`, also runs the native CTC word-timestamp head and 10ms
+        word-boundary head in the same encoder pass and returns `(cross_kv, ts_logits, wb_logits)`.
+        """
         mel = input_features[:, :valid_len, :] if (valid_len is not None and valid_len < input_features.shape[1]) else input_features
         mel = mx.contiguous(mel)
 
@@ -1155,16 +1318,47 @@ class CohereAsrV2MLXModel:
         x = x.reshape(t5 * 16, 256) @ sub.conv6_w
         c6t = mk.sub_c6_silu_tr(x, sub.conv6_b, t5)
 
+        if not return_alignment:
+            x, ab = self._enc_head(c6t)
+            mids = self._enc_mids
+            for i, l in enumerate(self.encoder_layers):
+                h_dw = mk.enc_glu_dw1d(ab, l.conv_pw1_b, l.conv_dw_w, l.conv_dw_b, t5)
+                if i < len(mids):
+                    x, ab = mids[i](x, h_dw)
+                else:
+                    all_kv = self._enc_tail(x, h_dw)
+                    flat_kv = mk.cross_kv_norm_tr(all_kv, self.cross_k_norms, t5)
+                    return [(flat_kv[2 * j], flat_kv[2 * j + 1]) for j in range(self.dec_layers_n)]
+            raise RuntimeError("unreachable")
+
+        aw = self._ensure_alignment_head()
+        tap_mids = self._align_tap_mids
+        assert tap_mids is not None and self._align_head_fn is not None
+
         x, ab = self._enc_head(c6t)
         mids = self._enc_mids
+        x_ts: mx.array | None = None
+        x_wb: mx.array | None = None
+
         for i, l in enumerate(self.encoder_layers):
             h_dw = mk.enc_glu_dw1d(ab, l.conv_pw1_b, l.conv_dw_w, l.conv_dw_b, t5)
             if i < len(mids):
-                x, ab = mids[i](x, h_dw)
+                tap_fn = tap_mids.get(i)
+                if tap_fn is not None:
+                    x, ab, x_tap = tap_fn(x, h_dw)
+                    if i == aw.word_timestamp_layer:
+                        x_ts = x_tap
+                    if i == aw.word_boundary_layer:
+                        x_wb = x_tap
+                else:
+                    x, ab = mids[i](x, h_dw)
             else:
                 all_kv = self._enc_tail(x, h_dw)
                 flat_kv = mk.cross_kv_norm_tr(all_kv, self.cross_k_norms, t5)
-                return [(flat_kv[2 * j], flat_kv[2 * j + 1]) for j in range(self.dec_layers_n)]
+                cross_kv = [(flat_kv[2 * j], flat_kv[2 * j + 1]) for j in range(self.dec_layers_n)]
+                assert x_ts is not None and x_wb is not None
+                ts_logits, wb_logits = self._align_head_fn(x_ts, x_wb, mel)
+                return cross_kv, ts_logits, wb_logits
         raise RuntimeError("unreachable")
 
     def _decoder_prefill_layer(

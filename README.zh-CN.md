@@ -30,6 +30,8 @@
 - **手写 Apple Metal 内核深度加速**：包含 5 个定制 Metal 内核（融合 FastConformer 下采样、分块 GLU+DWConv1d、批量 Cross-KV 归一化与融合 GPU Mel-STFT）及精简 2D 编译 GQA 解码器，`nano` BF16 实测达到 Apple M5 硬件理论光速上限（SOL）的 **73.3%**。
 - **无损级精度 `2.0` 混合精度量化**：默认 2.1B 预设 `--preset 2.0`（`q8-q6`）相比 HF MPS 基线提速 **2.14 倍**（**91.2x RTFx**，**779 tok/s**），显存占用从 4.4 GB 降至 **2.23 GB**，与 BF16 保持 **100.0% top-1 logit 一致**，并支持本地原子化量化缓存，热启动仅需 **0.10 秒**。
 - **长音频无感智能切段与自动并发**：直接传入任意格式音频（`.wav` / `.m4a` / `.mp3` / `.flac` / `.aac` / `.mp4`，通过系统自带 `afconvert` 与标准库 `wave` 解码）。`≤ 30s` 走零开销单句直通路径；`> 30s` 自动运行纯 NumPy 自适应底噪动态规划切段（只在真实句间停顿切分，**0 次切在句子中间**）并自动启用 GPU 并发批解码（**139x–401x RTFx**），对用户完全透明。
+- **原生 10ms 字幕拆句时间轴**：基于纯 MLX + NumPy 懒加载运行 Cohere 原生 CTC 与 10ms 词边界精修头（与官方 PyTorch + torchaudio 词级时间偏差 0.00 秒，未启用时零额外开销），`--json` 默认直接输出带时间轴的拆句字幕 `segments`，并支持直接导出 `SRT`、`WebVTT` 与带时间轴纯文本。
+- **下载源自动测速与国内源切换**：首次下载权重时并行向 `huggingface`、`modelscope`（魔搭国内源）与 `hf-mirror` 发起 512 KB Range 吞吐探测，自动切换至实测最快的可用源，并支持断点续传与失败自动降级。
 
 ---
 
@@ -63,7 +65,7 @@ cd cohere-asr-mlx
 uv tool install .
 ```
 
-> 首次运行时会自动从 Hugging Face 下载模型权重（优先复用已有的 `~/.cache/huggingface/hub` 缓存，否则通过 Python 标准库 `urllib` 下载至 `~/.cache/cohere-asr/models`）。如需镜像或私有仓库鉴权，可直接设置 `HF_ENDPOINT` 或 `HF_TOKEN` 环境变量。
+> 首次运行时会自动下载模型权重（优先复用已有的 `~/.cache/huggingface/hub` 缓存，否则通过 Python 标准库 `urllib` 下载至 `~/.cache/cohere-asr/models`）。下载前会自动并行探测 **Hugging Face**、**ModelScope（魔搭国内源）** 与 **hf-mirror** 的实时吞吐并切换到最快源；也可通过 `--source`、`COHERE_DOWNLOAD_SOURCE`、`HF_ENDPOINT` 或 `HF_TOKEN` 手动指定。
 
 ---
 
@@ -79,8 +81,22 @@ cohere-asr --preset 2.0 meeting.m4a --stats
 # 指定语种（en、zh、ja、fr 等），省略或传 auto 自动检测语种
 cohere-asr --preset 2.0 --language zh lecture.mp3 --stats
 
-# 干净文本输出（去除口语赘词）+ 结构化 JSONL 输出
+# 结构化 JSONL 输出（默认自动包含带时间轴的拆句字幕 `segments`）
 cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
+
+# 直接导出标准 SRT / WebVTT 字幕文件
+cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
+cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
+
+# 在 JSON 字幕中额外附带 10ms 词级时间戳，或用 --no-timestamps 关闭时间轴换取极限吞吐
+cohere-asr --preset 2.0 --json --word-timestamps clip1.wav
+cohere-asr --preset 2.0 --json --no-timestamps clip1.wav
+
+# 纯文本模式输出带时间轴的拆句结果（[mm:ss.cc -> mm:ss.cc] 句子）
+cohere-asr --preset 2.0 --timestamps lecture.m4a
+
+# 手动指定下载源（默认 auto 自动测速切换最快源）
+cohere-asr --preset 2.0 --source modelscope recording.wav
 
 # 超长音频（播客、访谈、会议录音）：自动按句间停顿切段并自动 GPU 并发识别
 cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
@@ -99,7 +115,13 @@ cohere-asr --list-presets
 | `--language` | `auto` | 语言代码（如 `zh`、`en`、`ja`），省略或传 `auto` 时自动识别语种。 |
 | `--mode` | `verbatim` | 转写风格：`verbatim`（逐字原样保留）或 `clean`（清理口语停顿与重复）。 |
 | `--max-new-tokens` | `256` | 单段音频最大生成 token 数。 |
-| `--json` | `false` | 按行输出结构化 JSON（包含文本、时长、分阶段耗时、RTFx、切段数等）。 |
+| `--format` | `text` | 输出格式：`text`（纯文本）、`json`（默认含拆句时间轴 `segments`）、`srt` 或 `vtt`。 |
+| `--json` | `false` | `--format json` 快捷开关，按行输出结构化 JSON（默认含拆句字幕时间轴 `segments`）。 |
+| `--timestamps` / `--no-timestamps` | *(随格式)* | 显式开启或关闭拆句时间轴（`json`/`srt`/`vtt` 默认开启，`text` 默认关闭）。 |
+| `--word-timestamps` | `false` | 在 JSON 每条字幕 `segments` 中附带 10ms 词级时间戳 `words`（自动开启 `--timestamps`）。 |
+| `--max-segment-chars` | 中 `28` / 英 `84` | 单条字幕最大字数上限，超出时优先在子句标点或停顿处柔和折分。 |
+| `--max-segment-s` | `8.0` | 单条字幕最大时长（秒），超出时柔和折分。 |
+| `--source` | `auto` | 模型下载源：`auto`（并行测速自动切换）、`huggingface`、`modelscope` 或 `hf-mirror`。 |
 | `--stats` | `false` | 在 `stderr` 打印模型加载耗时、推理耗时、实时倍数（RTFx）与切段数。 |
 
 ---
@@ -128,10 +150,11 @@ from cohere_asr_opt import CohereTranscribeEngine
 # 加载任意预设（"nano"、"2.0"、"2.0-q8"、"2.0-q8-q4"、"2.0-q4"、"2.0-bf16"）
 engine = CohereTranscribeEngine(preset="2.0")
 
-# 直接识别任意时长与格式的音频文件（WAV / M4A / MP3 / FLAC 等）
-result, duration_s = engine.transcribe_file("meeting.m4a", language="auto")
+# 直接识别任意时长与格式的音频文件，并可选输出带时间轴的拆句字幕
+result, duration_s = engine.transcribe_file("meeting.m4a", language="auto", return_timestamps=True)
 print(result.text)
-print(f"音频时长: {duration_s:.1f}s | 推理耗时: {result.total_ms:.1f}ms | 切段数: {result.num_chunks}")
+for seg in result.segments or []:
+    print(f"[{seg.start:.2f} -> {seg.end:.2f}] {seg.text}")
 
 # 也可直接传入内存中的 16kHz float32 单声道 NumPy 数组
 # result = engine.transcribe_waveform(waveform_f32, language="zh", transcript_mode="verbatim")

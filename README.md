@@ -30,6 +30,8 @@ Built directly on Apple MLX and five custom Metal compute kernels—with **zero 
 - **Custom Apple Metal Acceleration**: 5 hand-tuned Metal kernels (fused FastConformer subsampler, tiled GLU+DWConv1d, batched cross-KV norm, and fused GPU Mel-STFT) + lean 2D compiled GQA decoder, reaching **73.3% of Apple M5's BF16 Speed-of-Light**.
 - **Lossless-Quality Quantized `2.0`**: Mixed-precision `q8-q6` (`--preset 2.0`, default for 2.1B) delivers **2.14x** speedup over HF MPS (**91.2x RTFx**, **779 tok/s**), cuts memory from 4.4 GB to **2.23 GB**, preserves **100.0% top-1 logit agreement** with BF16, and warm-loads from a local pre-quantized safetensors cache in **0.10 s**.
 - **Transparent Long-Audio Processing**: Pass any audio file (`.wav`, `.m4a`, `.mp3`, `.flac`, `.aac`, `.mp4` via native macOS `afconvert` / stdlib `wave`). Clips `≤ 30 s` take a zero-overhead single-utterance fast path; longer recordings are automatically split at clean inter-sentence pauses using adaptive-noise dynamic programming (0 mid-sentence cuts) and decoded concurrently on the GPU (**139x–401x RTFx**).
+- **Native 10ms Subtitle Timestamps & Sentence Splitting**: Lazily runs Cohere's native CTC + 10ms word-boundary alignment heads in pure MLX + NumPy (0.00 s mean diff vs official PyTorch+torchaudio, zero overhead when disabled) to emit sentence-segmented subtitles in JSON (enabled by default for `--json`), SRT, VTT, or timestamped text.
+- **Auto Mirror Speed Probing**: On first download, concurrently probes `huggingface`, `modelscope` (China mirror), and `hf-mirror` with a 512 KB range read, automatically switching to the fastest available source with resumable downloads and automatic fallback.
 
 ---
 
@@ -63,7 +65,7 @@ cd cohere-asr-mlx
 uv tool install .
 ```
 
-> Model weights are downloaded automatically from Hugging Face on first run (reusing `~/.cache/huggingface/hub` if already cached, or saving to `~/.cache/cohere-asr/models` via stdlib `urllib`). Set `HF_ENDPOINT` or `HF_TOKEN` if needed.
+> Model weights are downloaded automatically on first run (reusing `~/.cache/huggingface/hub` if already cached, or saving to `~/.cache/cohere-asr/models` via stdlib `urllib`). When downloading, `cohere-asr` automatically probes **Hugging Face**, **ModelScope** (fast China mirror), and **hf-mirror** in parallel and switches to the fastest source (override with `--source` / `COHERE_DOWNLOAD_SOURCE` or `HF_ENDPOINT` / `HF_TOKEN`).
 
 ---
 
@@ -79,8 +81,22 @@ cohere-asr --preset 2.0 meeting.m4a --stats
 # Specify language (en, zh, ja, fr, ...) or omit / pass 'auto' for auto-detection
 cohere-asr --preset 2.0 --language zh lecture.mp3 --stats
 
-# Clean transcript (removes filler disfluencies) + structured JSONL output
+# Clean transcript + structured JSONL (includes sentence-level subtitle `segments` by default)
 cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
+
+# Export standard SRT / WebVTT subtitles directly
+cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
+cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
+
+# JSON with 10ms word-level timestamps inside each segment (or disable timestamps with --no-timestamps)
+cohere-asr --preset 2.0 --json --word-timestamps clip1.wav
+cohere-asr --preset 2.0 --json --no-timestamps clip1.wav
+
+# Timestamped plain text lines ([mm:ss.cc -> mm:ss.cc] sentence)
+cohere-asr --preset 2.0 --timestamps lecture.m4a
+
+# Explicitly select download mirror (default: auto speed probe across HF / ModelScope / hf-mirror)
+cohere-asr --preset 2.0 --source modelscope recording.wav
 
 # Long audio (podcasts, interviews, meetings): auto-segments at pauses & auto-batches on GPU
 cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
@@ -99,7 +115,13 @@ cohere-asr --list-presets
 | `--language` | `auto` | ISO language code (`en`, `zh`, `ja`, etc.) or `auto` for automatic language detection. |
 | `--mode` | `verbatim` | Transcript style: `verbatim` (exact speech) or `clean` (disfluencies removed). |
 | `--max-new-tokens` | `256` | Maximum generated tokens per audio chunk. |
-| `--json` | `false` | Emit structured JSON Lines (text, duration, stage timings, RTFx, chunk count). |
+| `--format` | `text` | Output format: `text`, `json` (includes `segments` by default), `srt`, or `vtt`. |
+| `--json` | `false` | Shorthand for `--format json` (emits JSON Lines with sentence-level subtitle `segments` by default). |
+| `--timestamps` / `--no-timestamps` | *(auto)* | Enable or disable sentence-level timestamps (default: on for `json`/`srt`/`vtt`, off for `text`). |
+| `--word-timestamps` | `false` | Include 10ms word-level `words` inside each JSON segment (implies `--timestamps`). |
+| `--max-segment-chars` | `28` CJK / `84` Latin | Max characters per subtitle segment before soft splitting on clause punctuation / pauses. |
+| `--max-segment-s` | `8.0` | Max duration (seconds) per subtitle segment before soft splitting. |
+| `--source` | `auto` | Model download source: `auto` (parallel speed probe), `huggingface`, `modelscope`, or `hf-mirror`. |
 | `--stats` | `false` | Print load time, wall time, RTFx, and chunk count summary to `stderr`. |
 
 ---
@@ -128,10 +150,11 @@ from cohere_asr_opt import CohereTranscribeEngine
 # Load any preset ("nano", "2.0", "2.0-q8", "2.0-q8-q4", "2.0-q4", "2.0-bf16")
 engine = CohereTranscribeEngine(preset="2.0")
 
-# Transcribe any short or long audio file (WAV, M4A, MP3, FLAC, ...)
-result, duration_s = engine.transcribe_file("meeting.m4a", language="auto")
+# Transcribe any short or long audio file with optional sentence-level subtitle timestamps
+result, duration_s = engine.transcribe_file("meeting.m4a", language="auto", return_timestamps=True)
 print(result.text)
-print(f"Duration: {duration_s:.1f}s | Wall: {result.total_ms:.1f}ms | Chunks: {result.num_chunks}")
+for seg in result.segments or []:
+    print(f"[{seg.start:.2f} -> {seg.end:.2f}] {seg.text}")
 
 # Or transcribe an in-memory 16kHz float32 mono NumPy waveform
 # result = engine.transcribe_waveform(waveform_f32, language="en", transcript_mode="verbatim")
