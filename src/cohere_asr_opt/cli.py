@@ -29,8 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--preset",
-        default="nano",
-        help="Model preset (e.g. 'nano', 'nano-q8', '2.0', '2.0-bf16', '2.0-q8', '2.0-q8-q4', '2.0-q4') or local path (default: nano).",
+        default="2.0",
+        help="Model preset (e.g. '2.0', '2.0-bf16', '2.0-q8', '2.0-q8-q4', '2.0-q4', 'nano', 'nano-q8') or local path (default: 2.0).",
     )
     p.add_argument(
         "--quant",

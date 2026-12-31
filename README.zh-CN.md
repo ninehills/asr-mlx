@@ -72,24 +72,24 @@ uv tool install .
 ## 命令行用法
 
 ```bash
-# 默认模式：Cohere Transcribe 2.0 Nano（456M BF16，135x 实时）
+# 默认模式：Cohere Transcribe 2.0（2.1B Q8-Q6 甜点配置，91x 实时，2.2 GB 内存）
 cohere-asr recording.wav
 
-# 推荐高准确度模式：Cohere Transcribe 2.0（2.1B Q8-Q6 默认甜点，91x 实时，2.2 GB 内存）
-cohere-asr --preset 2.0 meeting.m4a --stats
+# 轻量极速模式：Cohere Transcribe 2.0 Nano（456M BF16，135x 实时）
+cohere-asr --preset nano meeting.m4a --stats
 
 # 指定语种（en、zh、ja、fr 等），省略或传 auto 自动检测语种
-cohere-asr --preset 2.0 --language zh lecture.mp3 --stats
+cohere-asr --language zh lecture.mp3 --stats
 
 # 结构化 JSONL 输出（默认自动包含带时间轴的拆句字幕 `segments`）
-cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
+cohere-asr --mode clean --json clip1.wav clip2.m4a
 
 # 直接导出标准 SRT / WebVTT 字幕文件
-cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
-cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
+cohere-asr --format srt podcast.mp3 > podcast.srt
+cohere-asr --format vtt podcast.mp3 > podcast.vtt
 
 # 超长音频（播客、访谈、会议录音）：自动按句间停顿切段并自动 GPU 并发识别
-cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
+cohere-asr podcast_1hr.mp3 --stats
 
 # 查看所有可用预设与别名
 cohere-asr --list-presets
@@ -100,7 +100,7 @@ cohere-asr --list-presets
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `audio ...` | *(必填)* | 一个或多个音频文件路径（支持 `.wav`、`.m4a`、`.mp3`、`.flac`、`.aac`、`.mp4`）。 |
-| `--preset` | `nano` | 模型预设名（`nano`、`nano-q8`、`2.0`、`2.0-bf16`、`2.0-q8`、`2.0-q8-q4`、`2.0-q4`）或本地模型目录路径。 |
+| `--preset` | `2.0` | 模型预设名（`2.0`、`2.0-bf16`、`2.0-q8`、`2.0-q8-q4`、`2.0-q4`、`nano`、`nano-q8`）或本地模型目录路径。 |
 | `--quant` | *(随预设)* | 手动覆盖权重量化模式：`bf16`、`q8`、`q8-q6`、`q8-q4` 或 `q4`。 |
 | `--language` | `auto` | 语言代码（如 `zh`、`en`、`ja`），省略或传 `auto` 时自动识别语种。 |
 | `--mode` | `verbatim` | 转写风格：`verbatim`（逐字原样保留）或 `clean`（清理口语停顿与重复）。 |
@@ -115,13 +115,13 @@ cohere-asr --list-presets
 
 | 预设 | 基础模型 | 量化方案 | 运行显存 | 热加载 | 单句 RTFx | 英文 WER | 中文 CER | 适用场景 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `nano` *(默认)* | `2.0-nano` (456M) | BF16（无损） | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | 极致低延迟、轻量日常转写 |
-| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | 极低内存占用场景 |
-| **`2.0`** *(推荐)* | `2.0` (2.1B) | **Q8-Q6**（编码器 Q8 + 解码器 Q6） | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **精度与速度最佳甜点**（`top-1 = 1.0`） |
+| **`2.0`** *(默认)* | `2.0` (2.1B) | **Q8-Q6**（编码器 Q8 + 解码器 Q6） | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **精度与速度最佳甜点**（`top-1 = 1.0`） |
 | `2.0-bf16` | `2.0` (2.1B) | BF16（无损） | 4.26 GB | 0.38 s | 55.2x | 3.27% | 5.86% | 与官方权重严格一致的基准精度 |
 | `2.0-q8` | `2.0` (2.1B) | Q8（编码器 Q8 + 解码器 Q8） | 2.27 GB | 0.10 s | 81.0x | **3.23%** | 5.93% | 保守高保真量化 |
 | `2.0-q8-q4` | `2.0` (2.1B) | Q8-Q4（编码器 Q8 + 解码器 Q4） | 2.20 GB | 0.10 s | **101.4x** | 3.35% | 6.06% | 2.1B 最高解码吞吐（1,024 tok/s） |
 | `2.0-q4` | `2.0` (2.1B) | Q4（编码器 Q4 + 解码器 Q4） | **1.28 GB** | **0.07 s** | 100.4x | 3.39% | 6.02% | 8 GB / 16 GB 内存 Mac 首选 |
+| `nano` | `2.0-nano` (456M) | BF16（无损） | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | 极致低延迟、轻量日常转写 |
+| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | 极低内存占用场景 |
 
 > 量化模式会在首次加载时自动执行一次性权重量化，并原子化写入 `~/.cache/cohere-asr/quantized/` 缓存，后续启动仅需约 0.1 秒直接 mmap 加载。
 

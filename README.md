@@ -72,24 +72,24 @@ uv tool install .
 ## CLI Usage
 
 ```bash
-# Default: Cohere Transcribe 2.0 Nano (456M BF16, 135x real-time)
+# Default: Cohere Transcribe 2.0 (2.1B Q8-Q6 sweet spot, 91x real-time, 2.2 GB RAM)
 cohere-asr recording.wav
 
-# Highest bilingual accuracy: Cohere Transcribe 2.0 (2.1B Q8-Q6 default, 91x real-time, 2.2 GB RAM)
-cohere-asr --preset 2.0 meeting.m4a --stats
+# Ultra-low-latency lightweight preset: Cohere Transcribe 2.0 Nano (456M BF16, 135x real-time)
+cohere-asr --preset nano meeting.m4a --stats
 
 # Specify language (en, zh, ja, fr, ...) or omit / pass 'auto' for auto-detection
-cohere-asr --preset 2.0 --language zh lecture.mp3 --stats
+cohere-asr --language zh lecture.mp3 --stats
 
 # Clean transcript + structured JSONL (includes sentence-level subtitle `segments` by default)
-cohere-asr --preset 2.0 --mode clean --json clip1.wav clip2.m4a
+cohere-asr --mode clean --json clip1.wav clip2.m4a
 
 # Export standard SRT / WebVTT subtitles directly
-cohere-asr --preset 2.0 --format srt podcast.mp3 > podcast.srt
-cohere-asr --preset 2.0 --format vtt podcast.mp3 > podcast.vtt
+cohere-asr --format srt podcast.mp3 > podcast.srt
+cohere-asr --format vtt podcast.mp3 > podcast.vtt
 
 # Long audio (podcasts, interviews, meetings): auto-segments at pauses & auto-batches on GPU
-cohere-asr --preset 2.0 podcast_1hr.mp3 --stats
+cohere-asr podcast_1hr.mp3 --stats
 
 # List all available model presets and aliases
 cohere-asr --list-presets
@@ -100,7 +100,7 @@ cohere-asr --list-presets
 | Flag | Default | Description |
 | --- | --- | --- |
 | `audio ...` | *(required)* | One or more audio files (`.wav`, `.m4a`, `.mp3`, `.flac`, `.aac`, `.mp4`). |
-| `--preset` | `nano` | Preset name (`nano`, `nano-q8`, `2.0`, `2.0-bf16`, `2.0-q8`, `2.0-q8-q4`, `2.0-q4`) or local snapshot directory. |
+| `--preset` | `2.0` | Preset name (`2.0`, `2.0-bf16`, `2.0-q8`, `2.0-q8-q4`, `2.0-q4`, `nano`, `nano-q8`) or local snapshot directory. |
 | `--quant` | *(preset)* | Override quantization mode: `bf16`, `q8`, `q8-q6`, `q8-q4`, or `q4`. |
 | `--language` | `auto` | ISO language code (`en`, `zh`, `ja`, etc.) or `auto` for automatic language detection. |
 | `--mode` | `verbatim` | Transcript style: `verbatim` (exact speech) or `clean` (disfluencies removed). |
@@ -115,13 +115,13 @@ cohere-asr --list-presets
 
 | Preset | Model | Quantization | Active RAM | Warm Load | Single-Utt RTFx | EN WER | ZH CER | Recommended Use |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `nano` *(default)* | `2.0-nano` (456M) | BF16 (lossless) | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | Ultra-low-latency short/long audio |
-| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | Minimal memory footprint |
-| **`2.0`** *(recommended)* | `2.0` (2.1B) | **Q8-Q6** (`Enc Q8 + Dec Q6`) | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **Best quality-speed sweet spot** (`top-1 = 1.0`) |
+| **`2.0`** *(default)* | `2.0` (2.1B) | **Q8-Q6** (`Enc Q8 + Dec Q6`) | 2.23 GB | 0.10 s | **91.2x** | **3.31%** | **5.95%** | **Best quality-speed sweet spot** (`top-1 = 1.0`) |
 | `2.0-bf16` | `2.0` (2.1B) | BF16 (lossless) | 4.26 GB | 0.38 s | 55.2x | 3.27% | 5.86% | Exact reference precision |
 | `2.0-q8` | `2.0` (2.1B) | Q8 (`Enc Q8 + Dec Q8`) | 2.27 GB | 0.10 s | 81.0x | **3.23%** | 5.93% | Conservative near-lossless quantization |
 | `2.0-q8-q4` | `2.0` (2.1B) | Q8-Q4 (`Enc Q8 + Dec Q4`) | 2.20 GB | 0.10 s | **101.4x** | 3.35% | 6.06% | Fastest 2.1B decoding (1,024 tok/s) |
 | `2.0-q4` | `2.0` (2.1B) | Q4 (`Enc Q4 + Dec Q4`) | **1.28 GB** | **0.07 s** | 100.4x | 3.39% | 6.02% | 8 GB / 16 GB Macs with tight RAM |
+| `nano` | `2.0-nano` (456M) | BF16 (lossless) | 0.89 GB | 0.08 s | **135.2x** | 3.99% | 8.37% | Ultra-low-latency short/long audio |
+| `nano-q8` | `2.0-nano` (456M) | Q8 | ~0.50 GB | 0.06 s | — | — | — | Minimal memory footprint |
 
 > Quantized weights are automatically quantized once on first use and cached atomically as safetensors under `~/.cache/cohere-asr/quantized/` for ~0.1 s subsequent startups.
 
